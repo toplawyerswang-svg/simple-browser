@@ -1,14 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#BB86FC</color>
-    <color name="purple_500">#6200EE</color>
-    <color name="purple_700">#3700B3</color>
+    <color name="purple_deep">#4A3B8C</color>
+    <color name="purple_main">#6C5CE7</color>
+    <color name="ring_bg">#14122B</color>
     <color name="white">#FFFFFF</color>
-    
-    <!-- Glassmorphism Colors -->
-    <color name="glass_gradient_start">#667eea</color>
-    <color name="glass_gradient_end">#764ba2</color>
-    <color name="glass_surface">#40FFFFFF</color>
-    <color name="glass_surface_stroke">#50FFFFFF</color>
-    <color name="glass_text">#FFFFFF</color>
-    <color name="search_highlight">#FF4081</color>
+    <color name="text_secondary">#B9B4D8</color>
+    <color name="danger">#FF5252</color>
 </resources>

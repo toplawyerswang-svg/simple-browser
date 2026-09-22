@@ -1,0 +1,6 @@
+{
+  "host": "127.0.0.1",
+  "port": 8900,
+  "db_path": "/opt/reminder/data/reminders.db",
+  "api_key": "01099b31cc604d8593d0010f596daf06"
+}

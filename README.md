@@ -1,47 +1,136 @@
-# 极简浏览器 (LiteBrowser)
+# PhoneReminder 手机提醒系统
 
-## 项目简介
-一个基于 Mozilla GeckoView 的极简浏览器应用。
+手机端"接收提醒并执行"：外部系统通过 ECS 接口创建提醒，手机 APP 到点响铃+震动（持续 10 分钟，或点击"结束提醒"停止）。
 
-## 功能特性
-- 极简界面，无多余干扰。
-- 采用 GeckoView 内核，提供更完整的 Web 标准支持。
-- 支持网页浏览与搜索。
-- 支持文件上传（图片/视频）。
-- 支持应用快捷方式（设置、书签）。
-- 支持书签管理与添加至桌面。
-- 隐私保护：支持清除浏览数据。
+## 架构与模块边界
 
-## 更新日志
+```
+外部 Agent ──HTTP──▶ ECS(8.133.194.29:8800)          手机 APP(com.trae.reminder)
+                     ├─ nginx /api/reminder/ ─┐        ├─ 每5分钟同步提醒列表(ApiClient,精确闹钟自续期)
+                     ▼                        │        ├─ SharedPreferences 本地缓存(ReminderStore)
+                     reminder.service         │        ├─ AlarmManager 精确闹钟(AlarmScheduler)
+                     127.0.0.1:8900  Flask    │        ├─ 到点响铃界面(RingActivity)
+                     SQLite: /opt/reminder/   │        └─ 回执上报：received/executed(ReportQueue)
+                     data/reminders.db        │
+```
 
-### v1.1.4 (VersionCode 16)
-- **内核升级**: 将浏览器内核从 Android WebView 替换为 Mozilla GeckoView，以提供更一致的浏览体验和更好的兼容性。
-- **功能重构**:
-  - 重新实现了进度条、导航控制、文件上传等核心功能。
-  - 优化了书签添加逻辑，自动获取当前网页标题。
-  - 增加了清除浏览数据的功能。
-- **修复**: 解决了折叠屏手机（如荣耀 Magic V3）在展开/折叠屏幕时页面刷新或回退的问题。
-  - 在 AndroidManifest.xml 的 `configChanges` 中补充了 `smallestScreenSize`，以适配屏幕尺寸的剧烈变化。
+- **服务端**（`server/`）：提醒数据的唯一权威源。Python(Flask+waitress+SQLite WAL)，systemd 常驻，nginx 反代对外。
 
-### v1.1.3 (VersionCode 15)
-- **修复**: 解决了屏幕旋转导致页面刷新或回退的问题。
-  - 通过在 AndroidManifest.xml 中添加 `configChanges` 配置，使 Activity 在屏幕旋转时不重新创建，从而保持 WebView 状态。
+- **APK 端**（`app/`）：只读同步 + 本地调度 + 回执上报。即使断网/重启手机，本地闹钟照常触发；到点由 `AlarmReceiver` 拉起全屏响铃页。同步到提醒即上报 `received`，闹钟触发即上报 `executed`；上报失败会进入本地待发队列，下次同步/触发时自动重试。
 
-### v1.1.2 (VersionCode 14)
-- **修复**: 恢复了 WebView 的生命周期管理（onResume, onPause, onDestroy），解决了页面跳转倒计时卡住或消失的问题。
-- **新增**: 添加了页面加载进度条，现在加载网页时会在底部显示进度。
+## 每日自动屏蔽（手机端本地设置）
 
-### v1.1.1 (VersionCode 13)
-- **修复**: 解决了在 Yandex.com 搜索结果页面点击链接无效的问题。
-  - 原因：WebView 开启了多窗口支持 (`setSupportMultipleWindows(true)`) 但未实现 `WebChromeClient.onCreateWindow`，导致 `target="_blank"` 的链接点击无响应。
-  - 修复：禁用了多窗口支持，强制所有链接在当前窗口打开。
+- 入口：APP 首页"每日自动屏蔽"设置行。可设生效日（周一~周日多选）+ 开始/结束时间（支持跨零点，如 22:00–次日 08:00）。配置只存手机本地（SharedPreferences），不走服务器。
+- 屏蔽期内提醒到点不响铃、不上报 `executed`；窗口结束后自动反推哪些触发点落在屏蔽窗口内并立即补响（响铃页标题带"错过提醒"与原定时间），并按原定触发时间补报 `executed`（服务端按触发时间去重）。
+- 补响时机：窗口结束时刻的精确闹钟即时触发；每 5 分钟同步 / 开机 / 打开 APP 兜底。修改配置或关闭开关时会立即释放已错过的提醒。
+- 常驻通知里的"错过 N 条" = 到点未执行 + 屏蔽期内待补响。
 
-### v1.1.0
-- **修复**: 解决了在努比亚（Nubia）手机上出现重复“设置”快捷方式的问题。
-  - 移除了动态注册的快捷方式逻辑，仅保留 `shortcuts.xml` 中的静态定义，确保跨设备一致性。
+## 对外 API（外部 Agent 使用）
 
-## 开发说明
-- **构建**: 使用 Gradle 构建。
-- **最低 SDK**: 26
-- **目标 SDK**: 36
-- **内核**: GeckoView (Nightly build)
+- 基地址：`http://8.133.194.29:8800/api/reminder`
+
+- 认证：请求头 `X-Api-Key: 01099b31cc604d8593d0010f596daf06`
+
+- 编码：UTF-8 JSON
+
+### 提醒字段
+
+| 字段              | 类型     | 说明                                                        |
+| --------------- | ------ | --------------------------------------------------------- |
+| `title`         | string | 标题（响铃页展示）                                                 |
+| `time`          | string | 提醒时间点，`YYYY-MM-DD HH:MM:SS`，精确到秒，北京时间                     |
+| `repeat`        | string | `once` / `weekly` / `monthly` / `yearly` / `every_n_days` |
+| `interval_days` | int    | 仅 `every_n_days` 时必填                                      |
+| `enabled`       | bool   | 默认 true                                                   |
+| `remark`        | string | 可选备注                                                      |
+
+### 接口
+
+| 方法     | 路径                        | 说明                     |
+| ------ | ------------------------- | ---------------------- |
+| GET    | `/health`                 | 健康检查（无需认证）             |
+| GET    | `/reminders`              | 列表，支持 `?enabled=1` 过滤  |
+| POST   | `/reminders`              | 创建，返回含 `id`            |
+| GET    | `/reminders/{id}`         | 详情                     |
+| PUT    | `/reminders/{id}`         | 更新（部分字段亦可）             |
+| DELETE | `/reminders/{id}`         | 删除                     |
+| GET    | `/reminders/{id}/reports` | 送达/执行明细（无需认证）          |
+| POST   | `/reports`                | 回执上报（手机 APP 专用，外部无需调用） |
+
+创建示例：
+
+```bash
+curl -X POST http://8.133.194.29:8800/api/reminder/reminders \
+  -H "Content-Type: application/json" \
+  -H "X-Api-Key: 01099b31cc604d8593d0010f596daf06" \
+  -d '{"title":"开会提醒","time":"2026-09-05 09:30:00","repeat":"weekly"}'
+```
+
+周期语义：以创建时的 `time` 为锚点推算下一次触发；月末自动截断（如 1 月 31 日每月提醒 → 2 月 28 日、3 月 31 日，锚点不漂移）。
+
+## 执行情况追踪
+
+每个提醒对象内嵌 `report` 摘要字段，供外部系统直接判断实际执行情况：
+
+```json
+"report": {
+  "received": true,               // 是否已有设备确认收到（手机同步到该提醒）
+  "received_count": 1,            // 确认收到的设备数
+  "last_received_at": "2026-09-04 14:26:49",
+  "executed_count": 1,            // 累计执行次数（闹钟触发次数）
+  "last_executed_at": "2026-09-04 14:23:34"
+}
+```
+
+- `received=true`：手机 APP 已拉取到该提醒（创建后约需等待下一次同步，App 启动/前台切换也会同步）
+
+- `executed_count>0`：闹钟已实际触发响铃
+
+需要明细（哪台设备、何时收到、何时执行）时调 `GET /reminders/{id}/reports`：
+
+```json
+{"ok": true, "data": {
+  "reminder_id": "f306b928deed",
+  "receipts":   [{"device_id": "0d7d4a6af48b32f4", "received_at": "...", "reported_at": "..."}],
+  "executions": [{"device_id": "0d7d4a6af48b32f4", "occurred_at": "...", "reported_at": "..."}]
+}}
+```
+
+- `receipts`：每个设备一条（重复确认会 UPSERT 更新时间）
+
+- `executions`：按触发时间追加，同一设备同一时刻的重复上报自动去重
+
+- 删除提醒时其回执记录级联删除
+
+## 服务端部署（ECS）
+
+- 目录：`/opt/reminder/`（app.py、config.json、venv、data/）
+
+- systemd：`reminder.service`（`systemctl status reminder`），监听 `127.0.0.1:8900`
+
+- nginx：`/etc/nginx/conf.d/faxin.conf` 中 `location /api/reminder/` → 8900（与 faxin 服务共存，互不影响）
+
+- 测试脚本：`server/test_api.ps1 -Base http://8.133.194.29:8800 -ApiKey <key> -Cleanup`
+
+## APK 构建与安装
+
+```powershell
+# 中文路径会破坏 aapt2/测试进程编码，用 subst 映射 ASCII 盘符构建
+subst R: "d:\trae\apk开发范本模板原型 - 手机端提醒"
+cd R:\
+.\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat :app:assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+APK 首次启动：授权通知权限 → 点"立即同步"拉取提醒列表。首次创建精确闹钟如系统弹窗，需允许"闹钟和提醒"。
+
+## 本地快速验证服务端
+
+```powershell
+cd server
+D:\python\python.exe -m venv venv
+.\venv\Scripts\pip install -r requirements.txt
+.\venv\Scripts\python app.py    # 默认 127.0.0.1:18900（本地测试配置见 config.json）
+```
+

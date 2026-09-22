@@ -1,0 +1,155 @@
+package com.trae.reminder
+
+import com.trae.reminder.logic.QuietConfig
+import com.trae.reminder.logic.QuietWindows
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDateTime
+import java.time.LocalTime
+
+class QuietWindowsTest {
+
+    // 周一~周五 22:00 – 次日 08:00（跨零点）
+    private val weekdayNight = QuietConfig(
+        enabled = true,
+        days = setOf(1, 2, 3, 4, 5),
+        start = LocalTime.of(22, 0),
+        end = LocalTime.of(8, 0)
+    )
+
+    private fun t(s: String) = LocalDateTime.parse(s.replace(' ', 'T'))
+
+    @Test
+    fun config_invalid_cases() {
+        assertFalse(QuietConfig(enabled = false, days = setOf(1), start = LocalTime.of(22, 0), end = LocalTime.of(8, 0)).valid)
+        assertFalse(QuietConfig(enabled = true, days = emptySet(), start = LocalTime.of(22, 0), end = LocalTime.of(8, 0)).valid)
+        assertFalse(QuietConfig(enabled = true, days = setOf(1), start = LocalTime.of(8, 0), end = LocalTime.of(8, 0)).valid)
+        assertTrue(weekdayNight.valid)
+    }
+
+    @Test
+    fun quiet_inside_window_crossing_midnight() {
+        // 2026-09-22 是周二（窗口从周二 22:00 到周三 08:00）
+        assertTrue(QuietWindows.isQuiet(weekdayNight, t("2026-09-22 23:30:00")))
+        assertTrue(QuietWindows.isQuiet(weekdayNight, t("2026-09-23 03:00:00")))
+        assertTrue(QuietWindows.isQuiet(weekdayNight, t("2026-09-23 07:59:59")))
+    }
+
+    @Test
+    fun quiet_outside_window() {
+        assertFalse(QuietWindows.isQuiet(weekdayNight, t("2026-09-23 08:00:00")))  // 结束时刻不含
+        assertFalse(QuietWindows.isQuiet(weekdayNight, t("2026-09-23 21:59:59")))
+        assertFalse(QuietWindows.isQuiet(weekdayNight, t("2026-09-20 23:00:00")))  // 周日不在生效日
+        assertFalse(QuietWindows.isQuiet(weekdayNight, t("2026-09-19 23:00:00")))  // 周六
+    }
+
+    @Test
+    fun quiet_same_day_window() {
+        val noon = QuietConfig(enabled = true, days = setOf(3), start = LocalTime.of(12, 0), end = LocalTime.of(14, 0))
+        assertTrue(QuietWindows.isQuiet(noon, t("2026-09-23 12:00:00")))
+        assertTrue(QuietWindows.isQuiet(noon, t("2026-09-23 13:30:00")))
+        assertFalse(QuietWindows.isQuiet(noon, t("2026-09-23 14:00:00")))
+        assertFalse(QuietWindows.isQuiet(noon, t("2026-09-24 13:00:00")))
+    }
+
+    @Test
+    fun latest_end_boundary() {
+        // 周三 10:00：周二晚的窗口已在 08:00 结束
+        assertEquals(t("2026-09-23 08:00:00"), QuietWindows.latestEndedEnd(weekdayNight, t("2026-09-23 10:00:00")))
+        // 周三 03:00（处于周二窗口内）：最近结束的是周一晚窗口，08:00 周二
+        assertEquals(t("2026-09-22 08:00:00"), QuietWindows.latestEndedEnd(weekdayNight, t("2026-09-23 03:00:00")))
+        // 恰在结束时刻：算已结束
+        assertEquals(t("2026-09-23 08:00:00"), QuietWindows.latestEndedEnd(weekdayNight, t("2026-09-23 08:00:00")))
+    }
+
+    @Test
+    fun next_end_boundary() {
+        // 周三 10:00（白天）：下一个结束点是周三晚窗口，次日 08:00
+        assertEquals(t("2026-09-24 08:00:00"), QuietWindows.nextEndAfter(weekdayNight, t("2026-09-23 10:00:00")))
+        // 周三 03:00（窗口进行中）：结束点是当天 08:00
+        assertEquals(t("2026-09-23 08:00:00"), QuietWindows.nextEndAfter(weekdayNight, t("2026-09-23 03:00:00")))
+    }
+
+    @Test
+    fun missed_inside_window_detected() {
+        // weekly 的触发点从基准 +7 天起算，基准需早于窗口所在周
+        val drink = QuietWindows.Source("r1", "喝水", "2026-09-14 22:30:00", "weekly", null)
+        val missed = QuietWindows.missedInWindows(
+            weekdayNight, listOf(drink),
+            fromExcl = t("2026-09-21 21:00:00"),
+            until = t("2026-09-22 08:00:00"),
+            includeActive = false
+        )
+        assertEquals(1, missed.size)
+        assertEquals("r1", missed[0].source.id)
+        assertEquals(t("2026-09-21 22:30:00"), missed[0].at)
+    }
+
+    @Test
+    fun missed_outside_window_ignored() {
+        // 白天 09:00 的每周提醒已在正常响铃，不属于"错过"
+        val day = QuietWindows.Source("r2", "日报", "2026-09-15 09:00:00", "weekly", null)
+        val missed = QuietWindows.missedInWindows(
+            weekdayNight, listOf(day),
+            fromExcl = t("2026-09-21 21:00:00"),
+            until = t("2026-09-22 08:00:00"),
+            includeActive = false
+        )
+        assertTrue(missed.isEmpty())
+    }
+
+    @Test
+    fun missed_active_window_excluded_unless_includeActive() {
+        // 周二 23:00，周二晚窗口进行中：22:30 的触发点默认不算，includeActive 时算
+        val src = QuietWindows.Source("r1", "喝水", "2026-09-22 22:30:00", "once", null)
+        val excluded = QuietWindows.missedInWindows(
+            weekdayNight, listOf(src),
+            fromExcl = t("2026-09-22 21:00:00"),
+            until = t("2026-09-22 23:00:00"),
+            includeActive = false
+        )
+        assertTrue(excluded.isEmpty())
+        val included = QuietWindows.missedInWindows(
+            weekdayNight, listOf(src),
+            fromExcl = t("2026-09-22 21:00:00"),
+            until = t("2026-09-22 23:00:00"),
+            includeActive = true
+        )
+        assertEquals(1, included.size)
+    }
+
+    @Test
+    fun missed_once_before_range_not_resurrected() {
+        val old = QuietWindows.Source("r3", "过期单次", "2026-09-01 22:30:00", "once", null)
+        val missed = QuietWindows.missedInWindows(
+            weekdayNight, listOf(old),
+            fromExcl = t("2026-09-21 21:00:00"),
+            until = t("2026-09-22 08:00:00"),
+            includeActive = false
+        )
+        assertTrue(missed.isEmpty())
+    }
+
+    @Test
+    fun missed_window_end_boundary_excluded() {
+        // 提醒定在 08:00 整 = 窗口结束时刻，不属于屏蔽范围
+        val src = QuietWindows.Source("r4", "早安", "2026-09-22 08:00:00", "once", null)
+        val missed = QuietWindows.missedInWindows(
+            weekdayNight, listOf(src),
+            fromExcl = t("2026-09-21 21:00:00"),
+            until = t("2026-09-22 08:00:00"),
+            includeActive = false
+        )
+        assertTrue(missed.isEmpty())
+    }
+
+    @Test
+    fun disabled_config_no_windows() {
+        val off = weekdayNight.copy(enabled = false)
+        assertNull(QuietWindows.latestEndedEnd(off, t("2026-09-23 10:00:00")))
+        assertNull(QuietWindows.nextEndAfter(off, t("2026-09-23 10:00:00")))
+    }
+}
