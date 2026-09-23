@@ -5,5 +5,6 @@
     <color name="ring_bg">#14122B</color>
     <color name="white">#FFFFFF</color>
     <color name="text_secondary">#B9B4D8</color>
+    <color name="chip_normal_bg">#F1EEFB</color>
     <color name="danger">#FF5252</color>
 </resources>

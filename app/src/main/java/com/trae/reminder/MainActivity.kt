@@ -2,10 +2,11 @@ package com.trae.reminder
 
 import android.Manifest
 import android.app.AlarmManager
-import android.app.AlertDialog
 import android.app.TimePickerDialog
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,11 +15,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.trae.reminder.data.ApiClient
 import com.trae.reminder.data.ReportQueue
@@ -46,6 +48,10 @@ class MainActivity : AppCompatActivity() {
     private val adapter = ReminderAdapter()
     private val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
     private var suppressQuietSwitch = false
+
+    companion object {
+        private val DAY_NAMES = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -169,11 +175,10 @@ class MainActivity : AppCompatActivity() {
             tv.text = getString(R.string.quiet_summary_off)
             return
         }
-        val names = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
         val dayText = when {
             c.days.size == 7 -> "每天"
             c.days == setOf(1, 2, 3, 4, 5) -> "工作日"
-            else -> c.days.sorted().joinToString("、") { names[it - 1] }
+            else -> c.days.sorted().joinToString("、") { DAY_NAMES[it - 1] }
         }
         val startStr = c.start.toString()
         val endStr = c.end.toString()
@@ -186,38 +191,75 @@ class MainActivity : AppCompatActivity() {
         val cfg = QuietHours.config(this)
         val view = layoutInflater.inflate(R.layout.dialog_quiet_hours, null)
         val swEnabled = view.findViewById<SwitchMaterial>(R.id.switchQuietEnabled)
-        val checkIds = listOf(R.id.chkD1, R.id.chkD2, R.id.chkD3, R.id.chkD4, R.id.chkD5, R.id.chkD6, R.id.chkD7)
-        val checks = checkIds.map { view.findViewById<CheckBox>(it) }
+        val chipIds = listOf(R.id.chipD1, R.id.chipD2, R.id.chipD3, R.id.chipD4, R.id.chipD5, R.id.chipD6, R.id.chipD7)
+        val chips = chipIds.map { view.findViewById<MaterialButton>(it) }
+        val btnStart = view.findViewById<MaterialButton>(R.id.btnQuietStart)
+        val btnEnd = view.findViewById<MaterialButton>(R.id.btnQuietEnd)
+        val tvPreview = view.findViewById<TextView>(R.id.tvQuietPreview)
         var start = cfg.start
         var end = cfg.end
+        val selected = BooleanArray(7) { (it + 1) in cfg.days }
         swEnabled.isChecked = cfg.enabled
-        checks.forEachIndexed { i, cb -> cb.isChecked = (i + 1) in cfg.days }
 
-        val btnStart = view.findViewById<Button>(R.id.btnQuietStart)
-        val btnEnd = view.findViewById<Button>(R.id.btnQuietEnd)
+        fun dayText(): String? {
+            val days = (0..6).filter { selected[it] }.map { it + 1 }
+            return when {
+                days.isEmpty() -> null
+                days.size == 7 -> "每天"
+                days == listOf(1, 2, 3, 4, 5) -> "工作日"
+                else -> days.joinToString("、") { DAY_NAMES[it - 1] }
+            }
+        }
+
+        fun refreshChips() {
+            chips.forEachIndexed { i, b ->
+                b.isChecked = selected[i]
+                b.backgroundTintList = ColorStateList.valueOf(
+                    getColor(if (selected[i]) R.color.purple_main else R.color.chip_normal_bg)
+                )
+                b.setTextColor(getColor(if (selected[i]) R.color.white else R.color.purple_deep))
+            }
+        }
+
+        fun refreshPreview() {
+            tvPreview.text = if (!swEnabled.isChecked) {
+                "已关闭：所有提醒照常响铃"
+            } else {
+                val days = dayText() ?: "未选生效日"
+                val range = if (start == end) "时间未设置" else
+                    (if (end.isAfter(start)) "$start–$end" else "$start–次日$end")
+                "${days} $range 提醒静音，结束后自动补响"
+            }
+        }
+
         fun refreshTimes() {
             btnStart.text = start.toString()
             btnEnd.text = end.toString()
         }
+
+        chips.forEachIndexed { i, b ->
+            b.setOnClickListener { selected[i] = !selected[i]; refreshChips(); refreshPreview() }
+        }
+        swEnabled.setOnCheckedChangeListener { _, _ -> refreshPreview() }
         btnStart.setOnClickListener {
-            TimePickerDialog(this, { _, h, m -> start = LocalTime.of(h, m); refreshTimes() },
+            TimePickerDialog(this, { _, h, m -> start = LocalTime.of(h, m); refreshTimes(); refreshPreview() },
                 start.hour, start.minute, true).show()
         }
         btnEnd.setOnClickListener {
-            TimePickerDialog(this, { _, h, m -> end = LocalTime.of(h, m); refreshTimes() },
+            TimePickerDialog(this, { _, h, m -> end = LocalTime.of(h, m); refreshTimes(); refreshPreview() },
                 end.hour, end.minute, true).show()
         }
-        refreshTimes()
+        refreshChips(); refreshTimes(); refreshPreview()
 
-        val dlg = AlertDialog.Builder(this)
+        val dlg = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.quiet_title)
             .setView(view)
             .setPositiveButton(R.string.quiet_save, null)
             .setNegativeButton(R.string.quiet_cancel, null)
             .create()
         dlg.setOnShowListener {
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val days = checks.indices.filter { checks[it].isChecked }.map { it + 1 }.toSet()
+            dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val days = (0..6).filter { selected[it] }.map { it + 1 }.toSet()
                 if (start == end) {
                     Toast.makeText(this, R.string.quiet_invalid_time, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
