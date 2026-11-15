@@ -3,13 +3,17 @@ package com.trae.reminder
 import android.Manifest
 import android.app.AlarmManager
 import android.app.TimePickerDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -22,6 +26,7 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -32,21 +37,17 @@ import com.trae.reminder.data.ApiClient
 import com.trae.reminder.data.ApiException
 import com.trae.reminder.data.Reminder
 import com.trae.reminder.data.ReminderStore
-import com.trae.reminder.data.ReportQueue
+import com.trae.reminder.data.SyncEngine
 import com.trae.reminder.logic.AlarmScheduler
 import com.trae.reminder.logic.QuietConfig
 import com.trae.reminder.logic.QuietHours
 import com.trae.reminder.logic.ReminderQuery
 import com.trae.reminder.logic.ReminderState
-import com.trae.reminder.logic.SyncDiff
 import com.trae.reminder.logic.SyncScheduler
 import com.trae.reminder.logic.TimeText
-import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Collections
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -73,7 +74,14 @@ class MainActivity : AppCompatActivity() {
     private var query = ""
     private var syncInFlight = false
     private var suppressQuietSwitch = false
-    private val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+    private var suppressWatchSwitch = false
+    private var refreshReceiverRegistered = false
+
+    private val refreshReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            loadFromStore()
+        }
+    }
 
     companion object {
         private val DAY_NAMES = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -89,6 +97,7 @@ class MainActivity : AppCompatActivity() {
         setupSearch()
         setupExactAlarmWarning()
         setupQuietSection()
+        setupWatchSection()
         requestNeededPermissions()
         SyncScheduler.schedule(this)
         StatusService.start(this)
@@ -96,18 +105,40 @@ class MainActivity : AppCompatActivity() {
         sync()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!refreshReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                refreshReceiver,
+                IntentFilter(StatusService.ACTION_REMINDERS_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            refreshReceiverRegistered = true
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         btnStopRing.visibility = if (Ringer.ringing) View.VISIBLE else View.GONE
         StatusService.start(this)
         updateQuietSummary()
+        updateWatchSummary()
         loadFromStore()
         if (!syncInFlight && shouldSyncOnResume()) sync(notify = false)
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (refreshReceiverRegistered) {
+            runCatching { unregisterReceiver(refreshReceiver) }
+            refreshReceiverRegistered = false
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
-        StatusService.stop(this)
+        // 实时监听服务需要跨页面常驻，不再随 Activity 销毁而停止
     }
 
     private fun bindViews() {
@@ -209,29 +240,16 @@ class MainActivity : AppCompatActivity() {
         btnSync.isEnabled = false
         btnSync.text = getString(R.string.syncing)
         tvStatus.text = getString(R.string.syncing_status)
-        val cached = ReminderStore.load(this)
         Thread {
-            val result = runCatching { ApiClient.fetchReminders() }
+            val result = SyncEngine.sync(this)
             runOnUiThread {
                 syncInFlight = false
                 btnSync.isEnabled = true
                 btnSync.text = getString(R.string.sync_now)
                 result.onSuccess { items ->
-                    ReminderStore.save(this, items)
-                    ReminderStore.setLastSync(this, timeFmt.format(Date()))
-                    AlarmScheduler.rescheduleAll(this)
-                    QuietHours.catchUpIfNeeded(this)
-                    QuietHours.scheduleCatchUp(this)
                     loadFromStore()
                     StatusService.start(this)
                     if (notify) toast(getString(R.string.sync_ok, items.size))
-                    // 只上报新出现/有更新的提醒；回执放后台，避免阻塞界面
-                    val changed = SyncDiff.newlyReceived(items, cached)
-                    if (changed.isNotEmpty()) {
-                        Thread {
-                            ReportQueue.flush(this, changed.map { ReportQueue.received(this, it) })
-                        }.start()
-                    }
                 }.onFailure {
                     val msg = ApiClient.friendlyMessage(it)
                     tvStatus.text = getString(R.string.sync_fail, msg)
@@ -649,6 +667,73 @@ class MainActivity : AppCompatActivity() {
         val range = if (c.end.isAfter(c.start)) "$startStr–$endStr"
         else getString(R.string.quiet_next_day_fmt, startStr, endStr)
         tv.text = getString(R.string.quiet_summary_on_fmt, dayText, range)
+    }
+
+    private fun setupWatchSection() {
+        findViewById<SwitchMaterial>(R.id.switchWatch).setOnCheckedChangeListener { _, checked ->
+            if (suppressWatchSwitch) return@setOnCheckedChangeListener
+            ReminderStore.setWatchEnabled(this, checked)
+            if (checked) {
+                StatusService.start(this)
+                maybePromptBattery()
+            } else {
+                StatusService.stop(this)
+            }
+            updateWatchSummary()
+        }
+        findViewById<View>(R.id.layoutWatch).setOnClickListener {
+            if (!ReminderStore.watchEnabled(this)) {
+                toast("实时监听已关闭：打开开关后提醒可秒级送达")
+                return@setOnClickListener
+            }
+            if (!isIgnoringBatteryOptimizations()) {
+                requestIgnoreBatteryOptimizations()
+            } else {
+                toast("已允许后台运行；荣耀/华为手机建议在“应用启动管理”中允许自启动")
+            }
+        }
+        updateWatchSummary()
+    }
+
+    private fun updateWatchSummary() {
+        val enabled = ReminderStore.watchEnabled(this)
+        val sw = findViewById<SwitchMaterial>(R.id.switchWatch)
+        suppressWatchSwitch = true
+        sw.isChecked = enabled
+        suppressWatchSwitch = false
+        findViewById<TextView>(R.id.tvWatchSummary).text = when {
+            !enabled -> getString(R.string.watch_off)
+            isIgnoringBatteryOptimizations() -> getString(R.string.watch_on)
+            else -> getString(R.string.watch_on_need_battery)
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
+    }
+
+    private fun maybePromptBattery() {
+        if (isIgnoringBatteryOptimizations()) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.watch_battery_title)
+            .setMessage(R.string.watch_battery_message)
+            .setPositiveButton(R.string.watch_battery_go) { _, _ -> requestIgnoreBatteryOptimizations() }
+            .setNegativeButton(R.string.cancel_action, null)
+            .show()
     }
 
     private fun showQuietDialog() {

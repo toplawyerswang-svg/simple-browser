@@ -89,4 +89,11 @@
     <string name="quiet_cancel">取消</string>
     <string name="quiet_invalid_time">开始与结束时间不能相同</string>
     <string name="quiet_invalid_days">至少选择一个生效日</string>
+    <string name="watch_title">后台实时监听</string>
+    <string name="watch_off">已关闭：仅每 5 分钟同步一次</string>
+    <string name="watch_on">已开启：长连接实时通道，提醒秒级送达</string>
+    <string name="watch_on_need_battery">已开启：建议允许后台运行，避免锁屏后延迟</string>
+    <string name="watch_battery_title">允许后台实时监听？</string>
+    <string name="watch_battery_message">锁屏后系统可能限制网络，提醒会延迟。\n\n允许“忽略电池优化”可保持实时通道；荣耀 / 华为手机还需在“应用启动管理”中允许本应用自启动与后台活动。</string>
+    <string name="watch_battery_go">去设置</string>
 </resources>

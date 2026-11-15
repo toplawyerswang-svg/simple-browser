@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 import uuid
 from calendar import monthrange
 from datetime import datetime, timedelta
@@ -21,6 +22,7 @@ PORT = int(CONFIG.get("port", 8900))
 REPEAT_TYPES = ("once", "weekly", "monthly", "yearly", "every_n_days")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 MAX_LOOP = 5000
+WATCH_MAX_TIMEOUT = 110
 
 logging.basicConfig(
     level=logging.INFO,
@@ -89,12 +91,29 @@ def init_db():
         )
         """
     )
+    # 变更版本号：提醒新建/更新/删除时递增，供 /watch 长轮询即时唤醒手机
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
+    )
+    conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('version', 0)")
     conn.commit()
     conn.close()
 
 
 def now_str():
     return datetime.now().strftime(TIME_FORMAT)
+
+
+def read_version(conn):
+    row = conn.execute("SELECT value FROM meta WHERE key='version'").fetchone()
+    return int(row["value"]) if row is not None else 0
+
+
+def bump_version(conn):
+    """提醒列表发生变更时递增版本号（与业务写入在同一事务内提交）"""
+    cur = conn.execute("UPDATE meta SET value=value+1 WHERE key='version'")
+    if cur.rowcount == 0:
+        conn.execute("INSERT INTO meta(key, value) VALUES('version', 1)")
 
 
 def parse_time(s):
@@ -292,6 +311,38 @@ def list_reminders():
     return jsonify({"ok": True, "count": len(items), "data": items})
 
 
+@app.get("/api/reminder/version")
+def reminder_version():
+    return jsonify({"ok": True, "version": read_version(get_db())})
+
+
+@app.get("/api/reminder/watch")
+def watch_reminders():
+    """
+    长轮询实时通道：版本号变化立即返回，否则挂起至 timeout（默认 30s，最大 110s）。
+    手机端保持一条挂起请求即可在提醒变化后秒级获知，无需高频轮询。
+    """
+    try:
+        client_version = int(request.args.get("version", "-1"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "version 必须为整数"}), 400
+    try:
+        timeout = float(request.args.get("timeout", "30"))
+    except (TypeError, ValueError):
+        timeout = 30.0
+    timeout = max(0.0, min(timeout, WATCH_MAX_TIMEOUT))
+    deadline = time.monotonic() + timeout
+    conn = get_db()
+    while True:
+        current = read_version(conn)
+        if client_version != current:
+            return jsonify({"ok": True, "changed": True, "version": current})
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return jsonify({"ok": True, "changed": False, "version": current})
+        time.sleep(min(0.5, remaining))
+
+
 @app.post("/api/reminder/reminders")
 def create_reminder():
     if not check_api_key():
@@ -317,6 +368,7 @@ def create_reminder():
             now,
         ),
     )
+    bump_version(get_db())
     get_db().commit()
     row = fetch_row(rid)
     log.info("created reminder id=%s title=%s time=%s repeat=%s", rid, data["title"], data["time"], data["repeat"])
@@ -367,6 +419,7 @@ def update_reminder(rid):
             rid,
         ),
     )
+    bump_version(get_db())
     get_db().commit()
     log.info("updated reminder id=%s fields=%s", rid, sorted(data.keys()))
     return jsonify({"ok": True, "data": row_to_dict(fetch_row(rid))})
@@ -384,6 +437,7 @@ def delete_reminder(rid):
     conn.execute("DELETE FROM receipts WHERE reminder_id=?", (rid,))
     conn.execute("DELETE FROM executions WHERE reminder_id=?", (rid,))
     conn.execute("DELETE FROM reminders WHERE id=?", (rid,))
+    bump_version(conn)
     conn.commit()
     log.info("deleted reminder id=%s", rid)
     return jsonify({"ok": True, "data": row_to_dict(row, summary), "deleted": True})
@@ -481,4 +535,4 @@ def internal_error(e):
 if __name__ == "__main__":
     init_db()
     log.info("reminder API 启动: %s:%s db=%s", HOST, PORT, DB_PATH)
-    waitress.serve(app, host=HOST, port=PORT, threads=8)
+    waitress.serve(app, host=HOST, port=PORT, threads=16)

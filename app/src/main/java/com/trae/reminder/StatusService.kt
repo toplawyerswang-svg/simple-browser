@@ -8,10 +8,13 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.trae.reminder.data.Reminder
 import com.trae.reminder.data.ReminderStore
+import com.trae.reminder.data.SyncEngine
+import com.trae.reminder.data.WatchClient
 import com.trae.reminder.logic.QuietHours
 import com.trae.reminder.logic.ReminderQuery
 import com.trae.reminder.logic.TimeText
@@ -19,28 +22,115 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /**
- * 前台服务：APP 运行期间在通知栏常驻一条状态通知（系统级 NO_CLEAR，划不掉）。
- * 内容 = 最近同步时间 + 进行中提醒数 + 下次提醒 + 错过数量。
+ * 前台服务：常驻通知 + /watch 长轮询实时通道。
+ * 服务端版本号变化时立即触发一次同步，把“新建/修改提醒”的送达延迟从分钟级降到秒级；
+ * 连接失败时自动退避重连，同时每 5 分钟的定时同步仍然兜底。
  */
 class StatusService : Service() {
 
+    @Volatile
+    private var running = false
+    private var worker: Thread? = null
+
+    @Volatile
+    private var online = false
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        running = true
+        online = true
         ServiceCompat.startForeground(
             this,
             ONGOING_ID,
-            buildNotification(this),
+            buildNotification(this, online = true),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         )
+        startWatchLoop()
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onDestroy() {
+        running = false
+        worker?.interrupt()
+        worker = null
+        super.onDestroy()
+    }
+
+    private fun startWatchLoop() {
+        if (worker?.isAlive == true) return
+        val ctx = applicationContext
+        worker = Thread({
+            var failures = 0
+            var wasOnline = true
+            while (running) {
+                try {
+                    val result = WatchClient.wait(ReminderStore.watchVersion(ctx), WATCH_TIMEOUT_SECONDS)
+                    if (!running) return@Thread
+                    if (!result.changed) {
+                        ReminderStore.setWatchVersion(ctx, result.version)
+                    } else {
+                        // 同步成功后才推进版本号；失败则保留旧版本，下一轮立即重试
+                        val synced = SyncEngine.sync(ctx)
+                        if (synced.isSuccess) {
+                            ReminderStore.setWatchVersion(ctx, result.version)
+                            sendBroadcast(
+                                Intent(ACTION_REMINDERS_CHANGED).setPackage(packageName)
+                            )
+                        } else {
+                            Thread.sleep(10_000L)
+                        }
+                    }
+                    if (!wasOnline) {
+                        wasOnline = true
+                        online = true
+                    }
+                    updateNotification(ctx)
+                    failures = 0
+                } catch (e: InterruptedException) {
+                    return@Thread
+                } catch (e: Exception) {
+                    if (!running) return@Thread
+                    failures++
+                    if (wasOnline) {
+                        wasOnline = false
+                        online = false
+                        updateNotification(ctx)
+                    }
+                    val delay = minOf(60_000L, 3_000L shl minOf(failures, 4))
+                    try {
+                        Thread.sleep(delay)
+                    } catch (ie: InterruptedException) {
+                        return@Thread
+                    }
+                }
+            }
+        }, "watch-loop").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun updateNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context)
+                .notify(ONGOING_ID, buildNotification(context, online))
+        }
+    }
+
     companion object {
         const val ONGOING_ID = 0x1001
+        const val ACTION_REMINDERS_CHANGED = "com.trae.reminder.REMINDERS_CHANGED"
+        private const val WATCH_TIMEOUT_SECONDS = 90
         private val FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
         fun start(context: Context) {
+            if (!ReminderStore.watchEnabled(context)) return
             runCatching {
                 ContextCompat.startForegroundService(
                     context, Intent(context, StatusService::class.java)
@@ -52,8 +142,7 @@ class StatusService : Service() {
             runCatching { context.stopService(Intent(context, StatusService::class.java)) }
         }
 
-        /** 通知被划掉后，由同步/回 App 触发重建：重启前台服务即可恢复常驻通知 */
-        fun buildNotification(context: Context): Notification {
+        fun buildNotification(context: Context, online: Boolean): Notification {
             val pi = PendingIntent.getActivity(
                 context, 0,
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -66,8 +155,9 @@ class StatusService : Service() {
             val next = active.firstOrNull()?.let { r ->
                 ReminderQuery.parseTime(r.nextTriggerAt)?.let { TimeText.relative(it, LocalDateTime.now()) }
             }
+            val state = if (online) "实时监听中" else "实时重连中"
             val summary = buildString {
-                append("上次同步 $last · 进行中 ${active.size} 条")
+                append("$state · 上次同步 $last · 进行中 ${active.size} 条")
                 if (next != null) append(" · 下次 $next")
                 if (missed > 0) append(" · 错过 $missed 条")
             }
