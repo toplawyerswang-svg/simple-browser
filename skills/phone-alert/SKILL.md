@@ -11,7 +11,7 @@ whenToUse: "当用户要求“提醒我 / 发警告 / 告警到我手机 / 到�
 - 服务地址：`http://8.133.194.29:8800/api/reminder`
 - 鉴权：写操作（POST / PUT / DELETE）请求头 `X-Api-Key: 01099b31cc604d8593d0010f596daf06`
 - 编码：UTF-8 JSON；所有时间都是**北京时间** `YYYY-MM-DD HH:MM:SS`
-- 手机端：APP `com.trae.reminder`（1.1.0+），约每 5 分钟同步一次，APP 打开或切到前台时立即同步
+- 手机端：APP `com.trae.reminder`（1.2.0+），实时通道开启且联网时约 1 秒收到；5 分钟定时同步兜底
 
 ## 最短可用调用
 
@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File scripts/send_alert.ps1 -Title "⚠️ �
 
 ## 发送前必须确认
 
-1. **提前量 ≥ 6 分钟。** 手机每 5 分钟才同步一次，`time` 太近可能来不及拉取。默认用 `--in-minutes 8`。创建前先 `GET /health` 校准服务器时间（脚本已内置）。
+1. **提前量 ≥ 6 分钟（保守值）。** 未开启实时监听时手机每 5 分钟才同步一次；APP 1.2.0 的「后台实时监听」开启且手机联网时约 1 秒即可收到，可放宽到 1~2 分钟。默认仍用 `--in-minutes 8`，避免实时服务被系统冻结时错过。创建前先 `GET /health` 校准服务器时间（脚本已内置）。
 2. **标题就是全部告警内容。** 响铃页只显示 `title`，限 1~100 字符、单行；写清“对象 + 发生了什么 + 要做什么”。可用 `⚠️` / `🚨` 前缀。
 3. **一次性告警用 `repeat=once`。** 只有用户明确要周期提醒时才用 `weekly` / `monthly` / `yearly` / `every_n_days`（后者必须带 `interval_days`）。
 4. **去重。** 发送前 `GET /reminders?enabled=1`：若已有同标题、且下次触发在 ±10 分钟内的提醒，复用它，不要重复创建。
