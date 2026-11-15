@@ -11,7 +11,7 @@ whenToUse: "当用户要求“提醒我 / 发警告 / 告警到我手机 / 到�
 - 服务地址：`http://8.133.194.29:8800/api/reminder`
 - 鉴权：写操作（POST / PUT / DELETE）请求头 `X-Api-Key: 01099b31cc604d8593d0010f596daf06`
 - 编码：UTF-8 JSON；所有时间都是**北京时间** `YYYY-MM-DD HH:MM:SS`
-- 手机端：APP `com.trae.reminder`（1.2.0+），实时通道开启且联网时约 1 秒收到；5 分钟定时同步兜底
+- 手机端：APP `com.trae.reminder`（1.2.0+），实时通道开启且联网时**实测 0.3~1 秒**收到（服务器落库 → 手机回执到服务器 0.6 秒）；实时服务被系统冻结/被关时退回 5 分钟定时同步兜底
 
 ## 最短可用调用
 
@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File scripts/send_alert.ps1 -Title "⚠️ �
 
 ## 发送前必须确认
 
-1. **提前量 ≥ 6 分钟（保守值）。** 未开启实时监听时手机每 5 分钟才同步一次；APP 1.2.0 的「后台实时监听」开启且手机联网时约 1 秒即可收到，可放宽到 1~2 分钟。默认仍用 `--in-minutes 8`，避免实时服务被系统冻结时错过。创建前先 `GET /health` 校准服务器时间（脚本已内置）。
+1. **提前量 ≥ 6 分钟（保守默认）。** APP 1.2.0 开启「后台实时监听」且手机联网时，实测 **0.3~1 秒**送达（示例：创建 21:37:42.616 → 手机回执 21:37:43.217，0.60 秒；到点响铃误差 ≤1 秒），此时提前 2~3 分钟也来得及（`--in-minutes 2 --force`）。但实时服务可能被系统冻结、被用户关闭或手机离线，那时退回 5 分钟轮询，所以默认仍用 `--in-minutes 8`；只有确认「实时监听中」才用 2~3 分钟。创建前先 `GET /health` 校准服务器时间（脚本已内置）。
 2. **标题就是全部告警内容。** 响铃页只显示 `title`，限 1~100 字符、单行；写清“对象 + 发生了什么 + 要做什么”。可用 `⚠️` / `🚨` 前缀。
 3. **一次性告警用 `repeat=once`。** 只有用户明确要周期提醒时才用 `weekly` / `monthly` / `yearly` / `every_n_days`（后者必须带 `interval_days`）。
 4. **去重。** 发送前 `GET /reminders?enabled=1`：若已有同标题、且下次触发在 ±10 分钟内的提醒，复用它，不要重复创建。
@@ -42,12 +42,14 @@ powershell -ExecutionPolicy Bypass -File scripts/send_alert.ps1 -Title "⚠️ �
 
 ## 发送后必须核对（如实汇报）
 
-- 记下返回的 `id`，约 5 分钟后 `GET /reminders/{id}`：
+- 记下返回的 `id`，先等 **10~20 秒**再 `GET /reminders/{id}`：实时通道在线时此时 `report.received` 已是 `true`（实测 1 秒内到）；若仍是 `false`，说明实时通道可能断了（手机离线/服务被冻结/用户关了监听），需按 5 分钟周期等，**5 分钟后复查一次**再下结论。
+- 判定字段：
   - `report.received=true`：手机已拿到该提醒；
-  - `report.executed_count>0`：已实际响铃；
-  - `report.last_executed_at`：最近一次响铃时间。
-- 脚本：`python scripts/send_alert.py --status <id>`。
+  - `report.executed_count>0`：已实际响铃（到触发时间后再查，约 `time`+1 分钟）；
+  - `report.last_received_at` / `last_executed_at`：送达/响铃的服务器时间戳。用 `last_received_at - created_at` 就是真实送达耗时。
+- 脚本：`python scripts/send_alert.py --status <id>`（`--list` 也可看全部 enabled 提醒）。
 - **未收到 ≠ 未送达**：手机可能离线或处于屏蔽时段。不要谎报“已提醒”；如实说“已创建，手机尚未确认收到”。
+- **别把 HTTP 往返当送达耗时**：创建请求自身可能因本机网络慢而耗时数秒（实测过一次 4.6 秒），及时性看 `created_at → last_received_at`，那条才代表“服务器→手机”。
 
 ## 接口一览
 
@@ -60,6 +62,8 @@ powershell -ExecutionPolicy Bypass -File scripts/send_alert.ps1 -Title "⚠️ �
 | PUT | `/reminders/{id}` | 是 | 部分更新；`{"enabled": false}` 为暂停，`true` 为恢复 |
 | DELETE | `/reminders/{id}` | 是 | 永久删除（送达/执行记录一并删除，不可恢复） |
 | GET | `/reminders/{id}/reports` | 否 | 设备级明细（receipts / executions） |
+
+> 另有 `GET /version`（当前变更版本号）与 `GET /watch?version=N&timeout=90`（长轮询，变更即返回），仅供手机端实时通道使用，手工发提醒不需要调用。
 
 ### 提醒字段
 
