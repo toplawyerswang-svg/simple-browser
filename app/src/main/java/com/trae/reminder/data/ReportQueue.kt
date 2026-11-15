@@ -16,6 +16,9 @@ object ReportQueue {
     private const val EVENT_RECEIVED = "received"
     private const val EVENT_EXECUTED = "executed"
 
+    /** 服务端单次最多接收 200 条，留出余量分批上报 */
+    private const val MAX_BATCH = 100
+
     fun deviceId(context: Context): String {
         val p = prefs(context)
         val cached = p.getString(KEY_DEVICE_ID, null)
@@ -69,13 +72,17 @@ object ReportQueue {
     fun flush(context: Context, extra: List<JSONObject> = emptyList()): Boolean {
         val queue = takeAll(context) + extra
         if (queue.isEmpty()) return true
-        return try {
-            ApiClient.postReports(queue)
-            true
-        } catch (e: Exception) {
-            enqueue(context, queue)
-            false
+        var allOk = true
+        queue.chunked(MAX_BATCH).forEach { chunk ->
+            try {
+                ApiClient.postReports(chunk)
+            } catch (e: Exception) {
+                // 只把失败的分批放回队列，已成功的部分不重复上报
+                enqueue(context, chunk)
+                allOk = false
+            }
         }
+        return allOk
     }
 
     private fun now(): String =

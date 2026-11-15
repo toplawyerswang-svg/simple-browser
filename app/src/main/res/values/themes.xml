@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Reminder" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.Reminder" parent="Theme.Material3.Light.NoActionBar">
         <item name="android:statusBarColor">@color/purple_deep</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorPrimary">@color/purple_main</item>
+        <item name="colorPrimaryContainer">@color/chip_normal_bg</item>
+        <item name="colorOnPrimaryContainer">@color/purple_deep</item>
     </style>
 
     <style name="Theme.Ring" parent="Theme.Material3.DayNight.NoActionBar">

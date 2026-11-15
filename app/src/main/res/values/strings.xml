@@ -1,17 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">手机提醒</string>
-    <string name="sync_now">立即同步</string>
-    <string name="empty_list">暂无提醒，点击"立即同步"从服务器获取</string>
+
+    <!-- 顶部与同步 -->
+    <string name="sync_now">同步</string>
+    <string name="syncing">同步中…</string>
+    <string name="syncing_status">正在从服务器同步提醒…</string>
+    <string name="sync_ok">同步成功：共 %1$d 条提醒</string>
+    <string name="sync_fail">同步失败：%1$s</string>
+    <string name="status_line_fmt">上次同步 %1$s · 进行中 %2$d 条 · 历史 %3$d 条</string>
+    <string name="last_sync">上次同步：%1$s</string>
+    <string name="server_addr">服务器：http://8.133.194.29:8800</string>
+
+    <!-- 列表与搜索 -->
+    <string name="tab_active">提醒</string>
+    <string name="tab_history">历史</string>
+    <string name="tab_active_fmt">提醒 %1$d</string>
+    <string name="tab_history_fmt">历史 %1$d</string>
+    <string name="search_hint">搜索标题、日期或重复规则</string>
+    <string name="empty_active">暂无进行中的提醒\n点击右上角「同步」从服务器获取</string>
+    <string name="empty_history">暂无历史提醒\n已过期或已停用的提醒会出现在这里</string>
+    <string name="empty_search">没有找到匹配的提醒\n换个关键词试试</string>
+    <string name="empty_list">暂无提醒，点击「同步」从服务器获取</string>
+    <string name="footer_active_fmt">进行中 %1$d 条 · 每 5 分钟自动同步</string>
+    <string name="footer_history_fmt">历史 %1$d 条</string>
+    <string name="footer_search_fmt">找到 %1$d 条</string>
+    <string name="item_time_fmt">%1$s · %2$s</string>
+    <string name="item_next_fmt">下次 %1$s（%2$s）</string>
+    <string name="item_paused">已停用，不会触发</string>
+    <string name="item_expired">已过期，不会再次触发</string>
+    <string name="item_report_suffix_fmt"> · 已响铃 %1$d 次</string>
+
+    <!-- 提醒详情与操作 -->
+    <string name="detail_title">提醒详情</string>
+    <string name="detail_time_fmt">原定时间：%1$s（%2$s）</string>
+    <string name="detail_next_fmt">下次触发：%1$s（%2$s）</string>
+    <string name="detail_next_paused">状态：已停用，不会触发</string>
+    <string name="detail_next_expired">状态：已过期，一次性提醒不会再次触发</string>
+    <string name="detail_report_none">执行情况：尚未响铃</string>
+    <string name="detail_report_fmt">执行情况：已响铃 %1$d 次，最近 %2$s</string>
+    <string name="detail_received">手机确认收到：是</string>
+    <string name="detail_not_received">手机确认收到：否（等待下次同步）</string>
+    <string name="detail_id_fmt">提醒编号：%1$s</string>
+    <string name="pause_reminder">暂停</string>
+    <string name="resume_reminder">恢复</string>
+    <string name="paused_toast">已暂停该提醒</string>
+    <string name="resumed_toast">已恢复该提醒</string>
+    <string name="op_failed_fmt">操作失败：%1$s</string>
+    <string name="close">关闭</string>
+    <string name="cancel_action">取消</string>
+
+    <!-- 删除与清理历史 -->
+    <string name="delete">删除</string>
+    <string name="delete_count_fmt">删除 %1$d 条</string>
+    <string name="delete_title">删除提醒？</string>
+    <string name="delete_message_fmt">「%1$s」\n%2$s\n\n将从服务器永久删除，送达与执行记录一并删除，删除后无法恢复。</string>
+    <string name="delete_progress_title">正在删除历史数据</string>
+    <string name="delete_progress_fmt">已处理 %1$d / %2$d 条</string>
+    <string name="delete_done_fmt">已删除 %1$d 条</string>
+    <string name="delete_partial_fmt">已删除 %1$d 条，%2$d 条失败，可稍后重试</string>
+    <string name="delete_stopped_fmt">已停止，共删除 %1$d / %2$d 条</string>
+    <string name="stop">停止</string>
+    <string name="stopping">正在停止…</string>
+    <string name="clean_history">清理历史…</string>
+    <string name="cleanup_title">清理历史数据</string>
+    <string name="cleanup_warning">将永久删除服务器上的提醒及其送达/执行记录，删除后无法恢复，外部系统也将查不到这些记录。</string>
+    <string name="cleanup_opt_expired_fmt">只清理已过期的一次性提醒（%1$d 条）</string>
+    <string name="cleanup_opt_old_fmt">清理 30 天前已过期的提醒（%1$d 条）</string>
+    <string name="cleanup_opt_all_fmt">清理全部历史：已过期 + 已停用（%1$d 条）</string>
+    <string name="cleanup_none">当前没有可清理的历史数据</string>
+
+    <!-- 响铃与屏蔽 -->
     <string name="stop_ring">结束提醒</string>
     <string name="main_stop_ring">正在响铃，点击停止</string>
     <string name="ringing">响铃中…</string>
     <string name="auto_stop_hint">10分钟后自动停止，或点击下方按钮结束</string>
-    <string name="exact_alarm_required">需要"闹钟和提醒"权限才能准时响铃，点击前往设置</string>
-    <string name="sync_ok">同步成功：%1$d 条提醒</string>
-    <string name="sync_fail">同步失败：%1$s</string>
-    <string name="last_sync">上次同步：%1$s</string>
-    <string name="server_addr">服务器：http://8.133.194.29:8800</string>
+    <string name="exact_alarm_required">需要“闹钟和提醒”权限才能准时响铃，点击前往设置</string>
     <string name="quiet_title">每日自动屏蔽</string>
     <string name="quiet_summary_off">关闭</string>
     <string name="quiet_summary_on_fmt">%1$s %2$s</string>

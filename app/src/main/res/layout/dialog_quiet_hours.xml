@@ -246,7 +246,7 @@
             android:layout_marginBottom="8dp"
             android:lineSpacingExtra="3dp"
             android:text="@string/quiet_hint"
-            android:textColor="@color/text_secondary"
+            android:textColor="@color/text_dark_secondary"
             android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

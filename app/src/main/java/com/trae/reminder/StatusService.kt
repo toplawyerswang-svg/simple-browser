@@ -10,14 +10,17 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.trae.reminder.data.Reminder
 import com.trae.reminder.data.ReminderStore
 import com.trae.reminder.logic.QuietHours
+import com.trae.reminder.logic.ReminderQuery
+import com.trae.reminder.logic.TimeText
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /**
  * 前台服务：APP 运行期间在通知栏常驻一条状态通知（系统级 NO_CLEAR，划不掉）。
- * 内容 = 最近同步时间 + 错过提醒数量。
+ * 内容 = 最近同步时间 + 进行中提醒数 + 下次提醒 + 错过数量。
  */
 class StatusService : Service() {
 
@@ -50,7 +53,6 @@ class StatusService : Service() {
         }
 
         /** 通知被划掉后，由同步/回 App 触发重建：重启前台服务即可恢复常驻通知 */
-
         fun buildNotification(context: Context): Notification {
             val pi = PendingIntent.getActivity(
                 context, 0,
@@ -58,12 +60,22 @@ class StatusService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val last = ReminderStore.lastSync(context).ifEmpty { "从未" }
-            val missed = missedCount(context)
+            val items = ReminderStore.load(context)
+            val active = ReminderQuery.active(items)
+            val missed = missedCount(context, items)
+            val next = active.firstOrNull()?.let { r ->
+                ReminderQuery.parseTime(r.nextTriggerAt)?.let { TimeText.relative(it, LocalDateTime.now()) }
+            }
+            val summary = buildString {
+                append("上次同步 $last · 进行中 ${active.size} 条")
+                if (next != null) append(" · 下次 $next")
+                if (missed > 0) append(" · 错过 $missed 条")
+            }
             return NotificationCompat.Builder(context, Channels.STATUS)
                 .setSmallIcon(R.drawable.ic_app)
                 .setContentTitle(context.getString(R.string.app_name))
-                .setContentText("上次同步 $last · 错过 $missed 条")
-                .setStyle(NotificationCompat.BigTextStyle().bigText("上次同步：$last\n错过提醒：$missed 条"))
+                .setContentText(summary)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
                 .setOngoing(true)
                 .setContentIntent(pi)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -71,9 +83,9 @@ class StatusService : Service() {
         }
 
         /** 错过 = 服务端 next_trigger_at 已过的 + 屏蔽窗口内已结束待补响的 */
-        private fun missedCount(context: Context): Int {
+        private fun missedCount(context: Context, items: List<Reminder>): Int {
             val now = LocalDateTime.now()
-            val serverPending = ReminderStore.load(context).count { r ->
+            val serverPending = items.count { r ->
                 r.enabled && r.nextTriggerAt != null &&
                     runCatching { LocalDateTime.parse(r.nextTriggerAt, FMT).isBefore(now) }
                         .getOrDefault(false)

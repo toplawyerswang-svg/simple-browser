@@ -5,6 +5,16 @@
     <color name="ring_bg">#14122B</color>
     <color name="white">#FFFFFF</color>
     <color name="text_secondary">#B9B4D8</color>
+    <color name="text_tertiary">#8C87A3</color>
+    <color name="text_dark_secondary">#5C5872</color>
+    <color name="header_text">#D8D3F0</color>
     <color name="chip_normal_bg">#F1EEFB</color>
+    <color name="divider">#EFEDF6</color>
     <color name="danger">#FF5252</color>
+    <color name="badge_active_bg">#EDEAFB</color>
+    <color name="badge_active_text">#6C5CE7</color>
+    <color name="badge_paused_bg">#F0EFF4</color>
+    <color name="badge_paused_text">#6F6A85</color>
+    <color name="badge_expired_bg">#F3F2F7</color>
+    <color name="badge_expired_text">#918CA6</color>
 </resources>

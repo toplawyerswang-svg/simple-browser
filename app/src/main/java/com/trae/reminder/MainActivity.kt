@@ -16,64 +16,83 @@ import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.ListView
+import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
+import com.google.android.material.tabs.TabLayout
+import com.google.android.material.textfield.TextInputEditText
 import com.trae.reminder.data.ApiClient
-import com.trae.reminder.data.ReportQueue
+import com.trae.reminder.data.ApiException
 import com.trae.reminder.data.Reminder
 import com.trae.reminder.data.ReminderStore
+import com.trae.reminder.data.ReportQueue
 import com.trae.reminder.logic.AlarmScheduler
-import com.trae.reminder.logic.OccurrenceCalc
 import com.trae.reminder.logic.QuietConfig
 import com.trae.reminder.logic.QuietHours
+import com.trae.reminder.logic.ReminderQuery
+import com.trae.reminder.logic.ReminderState
+import com.trae.reminder.logic.SyncDiff
 import com.trae.reminder.logic.SyncScheduler
+import com.trae.reminder.logic.TimeText
 import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var btnStopRing: Button
-    private lateinit var tvSyncStatus: TextView
-    private lateinit var tvLastSync: TextView
+    private lateinit var btnSync: MaterialButton
+    private lateinit var btnCleanHistory: MaterialButton
+    private lateinit var tvStatus: TextView
     private lateinit var tvEmpty: TextView
-    private lateinit var listView: ListView
-    private var items: List<Reminder> = emptyList()
-    private val adapter = ReminderAdapter()
-    private val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+    private lateinit var tvFooterInfo: TextView
+    private lateinit var listReminders: ListView
+    private lateinit var listHistory: ListView
+    private lateinit var tabs: TabLayout
+    private lateinit var inputSearch: TextInputEditText
+
+    private val activeAdapter = ReminderAdapter()
+    private val historyAdapter = ReminderAdapter()
+    private var allItems: List<Reminder> = emptyList()
+    private var activeItems: List<Reminder> = emptyList()
+    private var historyItems: List<Reminder> = emptyList()
+    private var query = ""
+    private var syncInFlight = false
     private var suppressQuietSwitch = false
+    private val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
     companion object {
         private val DAY_NAMES = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        private const val RESUME_SYNC_MINUTES = 2L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Channels.ensure(this)
         setContentView(R.layout.activity_main)
-        tvSyncStatus = findViewById(R.id.tvSyncStatus)
-        tvLastSync = findViewById(R.id.tvLastSync)
-        tvEmpty = findViewById(R.id.tvEmpty)
-        listView = findViewById(R.id.listReminders)
-        listView.adapter = adapter
-        findViewById<Button>(R.id.btnSync).setOnClickListener { sync() }
-        btnStopRing = findViewById(R.id.btnStopRing)
-        btnStopRing.setOnClickListener {
-            Ringer.stop()
-            btnStopRing.visibility = View.GONE
-        }
-
-        requestNeededPermissions()
+        bindViews()
+        setupTabs()
+        setupSearch()
         setupExactAlarmWarning()
         setupQuietSection()
+        requestNeededPermissions()
         SyncScheduler.schedule(this)
         StatusService.start(this)
+        loadFromStore()
         sync()
     }
 
@@ -82,12 +101,70 @@ class MainActivity : AppCompatActivity() {
         btnStopRing.visibility = if (Ringer.ringing) View.VISIBLE else View.GONE
         StatusService.start(this)
         updateQuietSummary()
-        refreshList()
+        loadFromStore()
+        if (!syncInFlight && shouldSyncOnResume()) sync(notify = false)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         StatusService.stop(this)
+    }
+
+    private fun bindViews() {
+        tvStatus = findViewById(R.id.tvStatus)
+        tvEmpty = findViewById(R.id.tvEmpty)
+        tvFooterInfo = findViewById(R.id.tvFooterInfo)
+        listReminders = findViewById(R.id.listReminders)
+        listHistory = findViewById(R.id.listHistory)
+        tabs = findViewById(R.id.tabs)
+        inputSearch = findViewById(R.id.inputSearch)
+        btnSync = findViewById(R.id.btnSync)
+        btnCleanHistory = findViewById(R.id.btnCleanHistory)
+        btnStopRing = findViewById(R.id.btnStopRing)
+
+        listReminders.adapter = activeAdapter
+        listHistory.adapter = historyAdapter
+        listReminders.setOnItemClickListener { _, _, position, _ ->
+            activeItems.getOrNull(position)?.let { showDetail(it) }
+        }
+        listHistory.setOnItemClickListener { _, _, position, _ ->
+            historyItems.getOrNull(position)?.let { showDetail(it) }
+        }
+        listReminders.setOnItemLongClickListener { _, _, position, _ ->
+            activeItems.getOrNull(position)?.let { confirmDelete(it) }
+            true
+        }
+        listHistory.setOnItemLongClickListener { _, _, position, _ ->
+            historyItems.getOrNull(position)?.let { confirmDelete(it) }
+            true
+        }
+        btnSync.setOnClickListener { sync() }
+        btnCleanHistory.setOnClickListener { showCleanupDialog() }
+        btnStopRing.setOnClickListener {
+            Ringer.stop()
+            btnStopRing.visibility = View.GONE
+        }
+    }
+
+    private fun setupTabs() {
+        tabs.removeAllTabs()
+        tabs.addTab(tabs.newTab().setText(R.string.tab_active))
+        tabs.addTab(tabs.newTab().setText(R.string.tab_history))
+        tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) = refreshChrome()
+            override fun onTabUnselected(tab: TabLayout.Tab) {}
+            override fun onTabReselected(tab: TabLayout.Tab) {}
+        })
+    }
+
+    private fun setupSearch() {
+        inputSearch.doAfterTextChanged { text ->
+            val next = text?.toString()?.trim().orEmpty()
+            if (next != query) {
+                query = next
+                refreshLists()
+            }
+        }
     }
 
     private fun requestNeededPermissions() {
@@ -118,39 +195,426 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sync() {
-        tvSyncStatus.text = "同步中…"
+    // ---------------------------------------------------------------- 数据与同步
+
+    private fun shouldSyncOnResume(): Boolean {
+        val last = ReminderQuery.parseTime(ReminderStore.lastSync(this))
+        if (last == null) return true
+        return last.isBefore(LocalDateTime.now().minusMinutes(RESUME_SYNC_MINUTES))
+    }
+
+    private fun sync(notify: Boolean = true) {
+        if (syncInFlight) return
+        syncInFlight = true
+        btnSync.isEnabled = false
+        btnSync.text = getString(R.string.syncing)
+        tvStatus.text = getString(R.string.syncing_status)
+        val cached = ReminderStore.load(this)
         Thread {
             val result = runCatching { ApiClient.fetchReminders() }
             runOnUiThread {
-                result.onSuccess {
-                    ReminderStore.save(this, it)
+                syncInFlight = false
+                btnSync.isEnabled = true
+                btnSync.text = getString(R.string.sync_now)
+                result.onSuccess { items ->
+                    ReminderStore.save(this, items)
                     ReminderStore.setLastSync(this, timeFmt.format(Date()))
                     AlarmScheduler.rescheduleAll(this)
                     QuietHours.catchUpIfNeeded(this)
                     QuietHours.scheduleCatchUp(this)
-                    Thread {
-                        val reports = it.map { r -> ReportQueue.received(this, r.id) }
-                        ReportQueue.flush(this, reports)
-                    }.start()
-                    tvSyncStatus.text = getString(R.string.sync_ok, it.size)
+                    loadFromStore()
                     StatusService.start(this)
+                    if (notify) toast(getString(R.string.sync_ok, items.size))
+                    // 只上报新出现/有更新的提醒；回执放后台，避免阻塞界面
+                    val changed = SyncDiff.newlyReceived(items, cached)
+                    if (changed.isNotEmpty()) {
+                        Thread {
+                            ReportQueue.flush(this, changed.map { ReportQueue.received(this, it) })
+                        }.start()
+                    }
                 }.onFailure {
-                    tvSyncStatus.text = getString(R.string.sync_fail, it.message ?: "未知错误")
+                    val msg = ApiClient.friendlyMessage(it)
+                    tvStatus.text = getString(R.string.sync_fail, msg)
+                    toast(getString(R.string.sync_fail, msg))
                 }
-                refreshList()
             }
         }.start()
     }
 
-    private fun refreshList() {
-        items = ReminderStore.load(this).sortedBy { it.time }
-        adapter.notifyDataSetChanged()
-        listView.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
-        tvEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-        val last = ReminderStore.lastSync(this)
-        tvLastSync.text = getString(R.string.last_sync, last.ifEmpty { "从未" })
+    private fun loadFromStore() {
+        allItems = ReminderStore.load(this)
+        refreshLists()
     }
+
+    private fun refreshLists() {
+        val now = LocalDateTime.now()
+        val activeTotal = ReminderQuery.active(allItems)
+        val historyTotal = ReminderQuery.history(allItems)
+        activeItems = activeTotal.filter { ReminderQuery.matches(it, query) }
+        historyItems = historyTotal.filter { ReminderQuery.matches(it, query) }
+
+        activeAdapter.submit(activeItems, now)
+        historyAdapter.submit(historyItems, now)
+        tabs.getTabAt(0)?.text = getString(R.string.tab_active_fmt, activeItems.size)
+        tabs.getTabAt(1)?.text = getString(R.string.tab_history_fmt, historyItems.size)
+        tvStatus.text = getString(
+            R.string.status_line_fmt,
+            ReminderStore.lastSync(this).ifEmpty { "从未" },
+            activeTotal.size,
+            historyTotal.size
+        )
+        refreshChrome()
+    }
+
+    private fun refreshChrome() {
+        val tabIndex = tabs.selectedTabPosition.coerceAtLeast(0)
+        val currentEmpty = if (tabIndex == 0) activeItems.isEmpty() else historyItems.isEmpty()
+
+        listReminders.visibility = if (tabIndex == 0) View.VISIBLE else View.GONE
+        listHistory.visibility = if (tabIndex == 1) View.VISIBLE else View.GONE
+        tvEmpty.visibility = if (currentEmpty) View.VISIBLE else View.GONE
+        if (currentEmpty) {
+            tvEmpty.text = when {
+                query.isNotEmpty() -> getString(R.string.empty_search)
+                tabIndex == 0 -> getString(R.string.empty_active)
+                else -> getString(R.string.empty_history)
+            }
+        }
+
+        val historyTotal = ReminderQuery.ended(allItems).size
+        tvFooterInfo.text = when {
+            query.isNotEmpty() ->
+                getString(R.string.footer_search_fmt, if (tabIndex == 0) activeItems.size else historyItems.size)
+            tabIndex == 0 -> getString(R.string.footer_active_fmt, activeItems.size)
+            else -> getString(R.string.footer_history_fmt, historyTotal)
+        }
+        btnCleanHistory.visibility =
+            if (tabIndex == 1 && historyTotal > 0) View.VISIBLE else View.GONE
+    }
+
+    // ---------------------------------------------------------------- 列表渲染
+
+    private inner class ReminderAdapter : BaseAdapter() {
+        private var data: List<Reminder> = emptyList()
+        private var now: LocalDateTime = LocalDateTime.now()
+
+        fun submit(items: List<Reminder>, now: LocalDateTime) {
+            data = items
+            this.now = now
+            notifyDataSetChanged()
+        }
+
+        override fun getCount(): Int = data.size
+
+        override fun getItem(position: Int): Reminder = data[position]
+
+        override fun getItemId(position: Int): Long = data[position].id.hashCode().toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = convertView ?: layoutInflater.inflate(R.layout.item_reminder, parent, false)
+            val r = data[position]
+            v.findViewById<TextView>(R.id.tvTitle).text = r.title
+            v.findViewById<TextView>(R.id.tvTime).text = getString(
+                R.string.item_time_fmt,
+                TimeText.short(r.time, now),
+                ReminderQuery.repeatLabel(r)
+            )
+            v.findViewById<TextView>(R.id.tvMeta).text = metaText(r, now)
+            bindBadge(v.findViewById(R.id.tvBadge), r)
+            return v
+        }
+    }
+
+    private fun metaText(r: Reminder, now: LocalDateTime): String {
+        val base = when (ReminderQuery.state(r)) {
+            ReminderState.ACTIVE -> {
+                val next = ReminderQuery.parseTime(r.nextTriggerAt)
+                if (next == null) {
+                    getString(R.string.item_next_fmt, "—", "—")
+                } else {
+                    getString(R.string.item_next_fmt, TimeText.short(next, now), TimeText.relative(next, now))
+                }
+            }
+
+            ReminderState.PAUSED -> getString(R.string.item_paused)
+            ReminderState.EXPIRED -> getString(R.string.item_expired)
+        }
+        return if (r.report.executedCount > 0) {
+            base + getString(R.string.item_report_suffix_fmt, r.report.executedCount)
+        } else {
+            base
+        }
+    }
+
+    private fun bindBadge(tv: TextView, r: Reminder) {
+        val (bg, fg, label) = when (ReminderQuery.state(r)) {
+            ReminderState.ACTIVE ->
+                Triple(R.color.badge_active_bg, R.color.badge_active_text, "进行中")
+            ReminderState.PAUSED ->
+                Triple(R.color.badge_paused_bg, R.color.badge_paused_text, "已停用")
+            ReminderState.EXPIRED ->
+                Triple(R.color.badge_expired_bg, R.color.badge_expired_text, "已过期")
+        }
+        tv.text = label
+        tv.setTextColor(getColor(fg))
+        tv.backgroundTintList = ColorStateList.valueOf(getColor(bg))
+    }
+
+    // ---------------------------------------------------------------- 详情 / 暂停 / 删除
+
+    private fun showDetail(r: Reminder) {
+        val now = LocalDateTime.now()
+        val view = layoutInflater.inflate(R.layout.dialog_reminder, null)
+        val state = ReminderQuery.state(r)
+        view.findViewById<TextView>(R.id.tvDetailTitle).text = r.title
+        bindBadge(view.findViewById(R.id.tvDetailBadge), r)
+        view.findViewById<TextView>(R.id.tvDetailTime).text = getString(
+            R.string.detail_time_fmt, r.time, ReminderQuery.repeatLabel(r)
+        )
+        view.findViewById<TextView>(R.id.tvDetailNext).text = when (state) {
+            ReminderState.ACTIVE -> {
+                val next = ReminderQuery.parseTime(r.nextTriggerAt)
+                if (next == null) {
+                    getString(R.string.detail_next_paused)
+                } else {
+                    getString(
+                        R.string.detail_next_fmt,
+                        TimeText.short(next, now),
+                        TimeText.relative(next, now)
+                    )
+                }
+            }
+
+            ReminderState.PAUSED -> getString(R.string.detail_next_paused)
+            ReminderState.EXPIRED -> getString(R.string.detail_next_expired)
+        }
+        val report = buildString {
+            append(
+                if (r.report.executedCount > 0) {
+                    getString(
+                        R.string.detail_report_fmt,
+                        r.report.executedCount,
+                        TimeText.short(r.report.lastExecutedAt, now)
+                    )
+                } else {
+                    getString(R.string.detail_report_none)
+                }
+            )
+            append('\n')
+            append(
+                if (r.report.received) getString(R.string.detail_received)
+                else getString(R.string.detail_not_received)
+            )
+            if (!r.createdAt.isNullOrBlank()) {
+                append('\n')
+                append("创建于 ${TimeText.short(r.createdAt, now)}")
+            }
+        }
+        view.findViewById<TextView>(R.id.tvDetailReport).text = report
+        view.findViewById<TextView>(R.id.tvDetailId).text = getString(R.string.detail_id_fmt, r.id)
+
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.detail_title)
+            .setView(view)
+            .setNegativeButton(R.string.close, null)
+            .setNeutralButton(if (r.enabled) R.string.pause_reminder else R.string.resume_reminder, null)
+            .setPositiveButton(R.string.delete, null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(getColor(R.color.danger))
+            val neutral = dlg.getButton(DialogInterface.BUTTON_NEUTRAL)
+            // 已过期，或已停用且原定时间已过的一次性提醒，恢复也不会再触发
+            val onceExpired = r.repeat == "once" &&
+                (ReminderQuery.parseTime(r.time)?.isAfter(now) != true)
+            if (state == ReminderState.EXPIRED || (state == ReminderState.PAUSED && onceExpired)) {
+                neutral.visibility = View.GONE
+            }
+            dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                dlg.dismiss()
+                confirmDelete(r)
+            }
+            neutral.setOnClickListener {
+                dlg.dismiss()
+                setEnabled(r, !r.enabled)
+            }
+        }
+        dlg.show()
+    }
+
+    private fun setEnabled(r: Reminder, enabled: Boolean) {
+        val app = applicationContext
+        Thread {
+            val result = runCatching { ApiClient.setEnabled(r.id, enabled) }
+            runOnUiThread {
+                result.onSuccess { updated ->
+                    ReminderStore.replace(app, updated)
+                    if (updated.enabled) {
+                        AlarmScheduler.rescheduleOne(app, updated)
+                    } else {
+                        AlarmScheduler.cancel(app, updated.id)
+                    }
+                    loadFromStore()
+                    StatusService.start(app)
+                    toast(getString(if (enabled) R.string.resumed_toast else R.string.paused_toast))
+                }.onFailure {
+                    toast(getString(R.string.op_failed_fmt, ApiClient.friendlyMessage(it)))
+                }
+            }
+        }.start()
+    }
+
+    private fun confirmDelete(r: Reminder) {
+        val summary = getString(
+            R.string.item_time_fmt, r.time, ReminderQuery.repeatLabel(r)
+        )
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.delete_title)
+            .setMessage(getString(R.string.delete_message_fmt, r.title, summary))
+            .setNegativeButton(R.string.cancel_action, null)
+            .setPositiveButton(R.string.delete) { _, _ -> startDelete(listOf(r)) }
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(getColor(R.color.danger))
+        }
+        dlg.show()
+    }
+
+    private fun showCleanupDialog() {
+        val now = LocalDateTime.now()
+        val expired = ReminderQuery.expired(allItems)
+        val old = ReminderQuery.expiredBefore(allItems, now.minusDays(30))
+        val ended = ReminderQuery.ended(allItems)
+        if (ended.isEmpty()) {
+            toast(getString(R.string.cleanup_none))
+            return
+        }
+        val view = layoutInflater.inflate(R.layout.dialog_cleanup, null)
+        val radioGroup = view.findViewById<RadioGroup>(R.id.radioCleanup)
+        val optExpired = view.findViewById<RadioButton>(R.id.optExpired)
+        val optOld = view.findViewById<RadioButton>(R.id.optOld)
+        val optAll = view.findViewById<RadioButton>(R.id.optAll)
+        view.findViewById<TextView>(R.id.tvCleanupWarning).text = getString(R.string.cleanup_warning)
+        optExpired.text = getString(R.string.cleanup_opt_expired_fmt, expired.size)
+        optOld.text = getString(R.string.cleanup_opt_old_fmt, old.size)
+        optAll.text = getString(R.string.cleanup_opt_all_fmt, ended.size)
+        optExpired.isEnabled = expired.isNotEmpty()
+        optOld.isEnabled = old.isNotEmpty()
+        optAll.isEnabled = ended.isNotEmpty()
+        when {
+            expired.isNotEmpty() -> optExpired.isChecked = true
+            old.isNotEmpty() -> optOld.isChecked = true
+            else -> optAll.isChecked = true
+        }
+
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.cleanup_title)
+            .setView(view)
+            .setNegativeButton(R.string.cancel_action, null)
+            .setPositiveButton(R.string.delete, null)
+            .create()
+        dlg.setOnShowListener {
+            val positive = dlg.getButton(DialogInterface.BUTTON_POSITIVE)
+            positive.setTextColor(getColor(R.color.danger))
+            fun targets(): List<Reminder> = when {
+                optOld.isChecked -> old
+                optAll.isChecked -> ended
+                else -> expired
+            }
+
+            fun refreshPositive() {
+                val count = targets().size
+                positive.isEnabled = count > 0
+                positive.text = if (count > 0) getString(R.string.delete_count_fmt, count)
+                else getString(R.string.delete)
+            }
+
+            radioGroup.setOnCheckedChangeListener { _, _ -> refreshPositive() }
+            refreshPositive()
+            positive.setOnClickListener {
+                val selected = targets()
+                if (selected.isEmpty()) return@setOnClickListener
+                dlg.dismiss()
+                startDelete(selected)
+            }
+        }
+        dlg.show()
+    }
+
+    /** 批量删除：并发 4 路请求服务器，界面显示进度并可随时停止 */
+    private fun startDelete(items: List<Reminder>) {
+        if (items.isEmpty()) return
+        val app = applicationContext
+        val total = items.size
+        val view = layoutInflater.inflate(R.layout.dialog_delete_progress, null)
+        val tvProgress = view.findViewById<TextView>(R.id.tvDeleteProgress)
+        val bar = view.findViewById<ProgressBar>(R.id.progressDelete)
+        bar.max = total
+        bar.progress = 0
+        tvProgress.text = getString(R.string.delete_progress_fmt, 0, total)
+
+        val stopped = AtomicBoolean(false)
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.delete_progress_title)
+            .setView(view)
+            .setNegativeButton(R.string.stop, null)
+            .setCancelable(false)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener {
+                stopped.set(true)
+                it.isEnabled = false
+                tvProgress.text = getString(R.string.stopping)
+            }
+        }
+        dlg.show()
+
+        val successes = Collections.synchronizedList(ArrayList<String>())
+        val failed = AtomicInteger()
+        val processed = AtomicInteger()
+        val pool = Executors.newFixedThreadPool(4)
+        items.forEach { r ->
+            pool.execute {
+                if (stopped.get()) return@execute
+                val result = runCatching { ApiClient.deleteReminder(r.id) }
+                // 404 说明服务端已不存在该提醒，同样视为删除成功
+                val ok = result.isSuccess || (result.exceptionOrNull() as? ApiException)?.httpCode == 404
+                if (ok) successes.add(r.id) else failed.incrementAndGet()
+                val done = processed.incrementAndGet()
+                if (done % 3 == 0 || done == total) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            bar.progress = done
+                            tvProgress.text = getString(R.string.delete_progress_fmt, done, total)
+                        }
+                    }
+                }
+            }
+        }
+        pool.shutdown()
+        Thread {
+            pool.awaitTermination(30, TimeUnit.MINUTES)
+            val deleted = successes.toList()
+            if (deleted.isNotEmpty()) {
+                ReminderStore.removeAll(app, deleted)
+                AlarmScheduler.cancelMany(app, deleted)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (dlg.isShowing) dlg.dismiss()
+                loadFromStore()
+                StatusService.start(app)
+                toast(
+                    when {
+                        stopped.get() -> getString(R.string.delete_stopped_fmt, deleted.size, total)
+                        failed.get() > 0 -> getString(R.string.delete_partial_fmt, deleted.size, failed.get())
+                        else -> getString(R.string.delete_done_fmt, deleted.size)
+                    }
+                )
+            }
+        }.start()
+    }
+
+    // ---------------------------------------------------------------- 每日自动屏蔽
 
     private fun setupQuietSection() {
         findViewById<View>(R.id.layoutQuiet).setOnClickListener { showQuietDialog() }
@@ -276,33 +740,9 @@ class MainActivity : AppCompatActivity() {
         dlg.show()
     }
 
-    private fun repeatLabel(r: Reminder): String = when (r.repeat) {
-        "once" -> "单次"
-        "weekly" -> "每周"
-        "monthly" -> "每月"
-        "yearly" -> "每年"
-        "every_n_days" -> "每隔 ${r.intervalDays} 天"
-        else -> r.repeat
-    }
+    // ---------------------------------------------------------------- 工具
 
-    private fun nextLabel(r: Reminder): String {
-        val next = runCatching {
-            OccurrenceCalc.nextOccurrence(r.time, r.repeat, r.intervalDays, LocalDateTime.now())
-        }.getOrNull()
-        return next?.toString()?.replace('T', ' ') ?: "无（已过期或已停用）"
-    }
-
-    private inner class ReminderAdapter : BaseAdapter() {
-        override fun getCount(): Int = items.size
-        override fun getItem(position: Int): Reminder = items[position]
-        override fun getItemId(position: Int): Long = position.toLong()
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val v = convertView ?: layoutInflater.inflate(R.layout.item_reminder, parent, false)
-            val r = getItem(position)
-            v.findViewById<TextView>(R.id.tvTitle).text = r.title
-            v.findViewById<TextView>(R.id.tvTime).text = "${r.time}（${repeatLabel(r)}）"
-            v.findViewById<TextView>(R.id.tvNext).text = "下次：${nextLabel(r)}"
-            return v
-        }
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 }
