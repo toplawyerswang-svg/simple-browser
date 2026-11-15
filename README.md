@@ -30,6 +30,24 @@
 - **常驻通知**：显示上次同步时间、进行中条数、最近一次下次提醒与错过条数。
 - 界面统一为浅色主题（避免深色模式下文字对比度问题），包版本 `1.1.0`（versionCode 2）。
 
+## 告警技能（给 vibe coding 工具 / DSH 用）
+
+- 源码：`skills/phone-alert/`（`SKILL.md` + Python / PowerShell 发送脚本）
+- 安装包：`dist/phone-alert.skill`（ZIP，解压后为 `phone-alert/` 目录）
+- 已安装到当前 DSH 用户技能目录：`C:\Users\Administrator\.dsh\skills\phone-alert`，新会话或刷新后技能目录可见 `phone-alert`
+- 用途：让 Agent 按规范给手机发“到点全屏响铃 + 震动 10 分钟”的警告，并核对 `received` / `executed_count`
+- 关键规则：提前量 ≥ 6 分钟（手机每 5 分钟同步一次）、标题即告警内容（1~100 字）、一次性告警用 `repeat=once`、发送前查重、夜间注意“每日自动屏蔽”会推迟响铃
+- 用法：
+
+```bash
+python skills/phone-alert/scripts/send_alert.py --title "⚠️ 生产库连接失败，请立即处理" --in-minutes 8
+python skills/phone-alert/scripts/send_alert.py --status <id>
+python skills/phone-alert/scripts/send_alert.py --cancel <id>
+```
+
+- 其他 vibe coding 工具：把 `phone-alert/` 目录放进其 skills 目录即可；纯 HTTP 接口，任何能执行命令的工具都能用。
+- 注意：技能内含服务地址与个人 API Key，请勿公开；`.skill` 是 ZIP 包。
+
 ## 每日自动屏蔽（手机端本地设置）
 
 - 入口：APP 首页"每日自动屏蔽"设置行。可设生效日（周一~周日多选）+ 开始/结束时间（支持跨零点，如 22:00–次日 08:00）。配置只存手机本地（SharedPreferences），不走服务器。

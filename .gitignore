@@ -14,3 +14,4 @@ app/build/
 *.apk
 log
 shortcuts*.txt
+/dist/
