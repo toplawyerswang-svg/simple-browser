@@ -4,14 +4,28 @@
 
 ## 安装（DSH）
 
-把 `phone-alert/` 目录放到用户技能目录：
+把 `phone-alert/` 目录放到用户技能目录。`.skill` 是 ZIP 压缩包，Windows 下可用：
 
 ```powershell
-# Windows（本机 DSSH_HOME 默认为 C:\Users\<你>\.dsh）
-Expand-Archive -Path phone-alert.skill -DestinationPath "$env:USERPROFILE\.dsh\skills" -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory("$PWD\phone-alert.skill", "$env:USERPROFILE\.dsh\skills")
 ```
 
-`.skill` 是 ZIP 压缩包；也可以直接解压到：
+或先改名再解压（`Expand-Archive` 只认 `.zip` 扩展名）：
+
+```powershell
+Copy-Item phone-alert.skill phone-alert.zip
+Expand-Archive phone-alert.zip -DestinationPath "$env:USERPROFILE\.dsh\skills" -Force
+Remove-Item phone-alert.zip
+```
+
+macOS / Linux：
+
+```bash
+unzip phone-alert.skill -d ~/.dsh/skills
+```
+
+也可以直接解压到：
 
 - 用户级：`<DSH_HOME>/skills/phone-alert/`（所有项目可用）
 - 项目级：`<项目>/.dsh/skills/phone-alert/`（仅该项目可用）
