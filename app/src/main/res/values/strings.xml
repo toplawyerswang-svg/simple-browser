@@ -29,7 +29,7 @@
     <string name="item_next_fmt">下次 %1$s（%2$s）</string>
     <string name="item_paused">已停用，不会触发</string>
     <string name="item_expired">已过期，不会再次触发</string>
-    <string name="item_report_suffix_fmt"> · 已响铃 %1$d 次</string>
+    <string name="item_report_suffix_fmt">" · 已响铃 %1$d 次"</string>
 
     <!-- 提醒详情与操作 -->
     <string name="detail_title">提醒详情</string>
