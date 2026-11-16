@@ -6,6 +6,7 @@ import android.content.Intent
 import com.trae.reminder.data.ReminderStore
 import com.trae.reminder.data.ReportQueue
 import com.trae.reminder.logic.AlarmScheduler
+import com.trae.reminder.logic.DndManager
 import com.trae.reminder.logic.QuietHours
 
 class AlarmReceiver : BroadcastReceiver() {
@@ -23,8 +24,8 @@ class AlarmReceiver : BroadcastReceiver() {
         } else {
             AlarmScheduler.cancel(context, id)
         }
-        if (QuietHours.isQuietNow(context)) {
-            // 屏蔽时段：不响铃，留给窗口结束后的补响逻辑统一处理
+        if (QuietHours.isQuietNow(context) || DndManager.isActive(context)) {
+            // 屏蔽时段/免打扰：不响铃，留到屏蔽窗口结束或免打扰退出后统一补响
             StatusService.start(context)
             return
         }

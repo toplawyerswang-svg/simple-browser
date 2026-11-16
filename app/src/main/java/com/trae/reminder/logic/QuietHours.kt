@@ -18,6 +18,8 @@ import java.time.format.DateTimeFormatter
 /**
  * 每日自动屏蔽：配置存本地 SharedPreferences。
  * 屏蔽期间闹钟到点不响铃；窗口结束后由补响逻辑反推错过的触发点并统一补响。
+ * 手动免打扰（DndManager）复用同一条补响链路：免打扰区间作为 extraIntervals 参与
+ * 错过反推，水位 last_processed 保证周期窗口与免打扰重叠的提醒只补响一次。
  */
 object QuietHours {
     private const val PREFS = "quiet_hours"
@@ -53,8 +55,9 @@ object QuietHours {
             .putString(KEY_DAYS, newCfg.days.sorted().joinToString(","))
             .putString(KEY_START, newCfg.start.format(HM))
             .putString(KEY_END, newCfg.end.format(HM))
-            .putString(KEY_LAST_PROCESSED, LocalDateTime.now().format(FMT))
             .apply()
+        // 仅首次使用时初始化水位；已有水位时不动，避免吞掉待补响进度（如免打扰中改配置被推迟的补响）
+        if (lastProcessed(context) == null) markProcessed(context, LocalDateTime.now())
         scheduleCatchUp(context)
         StatusService.start(context)
     }
@@ -68,16 +71,19 @@ object QuietHours {
         if (c.valid) catchUp(context, c, includeActive = false)
     }
 
-    /** 当前待补响的错过数量（已结束但未补响窗口内的触发点） */
+    /** 当前待补响的错过数量（已结束但未补响的周期窗口 + 免打扰区间内的触发点） */
     fun pendingMissedCount(context: Context): Int {
         val c = config(context)
-        if (!c.valid) return 0
         val now = LocalDateTime.now()
         val from = lastProcessed(context)?.coerceAtLeast(now.minusDays(MAX_LOOKBACK_DAYS)) ?: return 0
-        val until = QuietWindows.latestEndedEnd(c, now) ?: return 0
+        val until = listOfNotNull(
+            QuietWindows.latestEndedEnd(c, now),
+            DndManager.endedEnd(context)
+        ).maxOrNull() ?: return 0
         if (!until.isAfter(from)) return 0
         return QuietWindows.missedInWindows(
-            c, sources(context), from, until, includeActive = false
+            c, sources(context), from, until, includeActive = false,
+            extraIntervals = listOfNotNull(DndManager.sessionInterval(context))
         ).size
     }
 
@@ -104,6 +110,10 @@ object QuietHours {
     }
 
     private fun catchUp(context: Context, c: QuietConfig, includeActive: Boolean) {
+        if (DndManager.isActive(context)) {
+            // 免打扰中：补响推迟到免打扰退出时统一处理，避免静音期间连环响铃
+            return
+        }
         val now = LocalDateTime.now()
         var from = lastProcessed(context)
         if (from == null) {
@@ -112,10 +122,17 @@ object QuietHours {
             return
         }
         from = from.coerceAtLeast(now.minusDays(MAX_LOOKBACK_DAYS))
-        val until = if (includeActive) now else QuietWindows.latestEndedEnd(c, now)
-        if (until == null || !until.isAfter(from)) return
+        // 补响边界取「周期窗口结束」与「免打扰会话结束」中更晚的一个（DndManager.endedEnd 已保证 <= now）
+        val until = listOfNotNull(
+            if (includeActive) now else QuietWindows.latestEndedEnd(c, now),
+            DndManager.endedEnd(context)
+        ).maxOrNull() ?: return
+        if (!until.isAfter(from)) return
 
-        val missed = QuietWindows.missedInWindows(c, sources(context), from, until, includeActive)
+        val missed = QuietWindows.missedInWindows(
+            c, sources(context), from, until, includeActive,
+            extraIntervals = listOfNotNull(DndManager.sessionInterval(context))
+        )
         markProcessed(context, until)
         if (missed.isNotEmpty()) {
             RingLauncher.ringMissed(context, missed.map { it.source.title to it.at })

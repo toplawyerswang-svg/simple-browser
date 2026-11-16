@@ -74,26 +74,32 @@ object QuietWindows {
      * 反推 (fromExcl, until] 内落在屏蔽窗口中的提醒触发点。
      * includeActive=false 时只统计已结束的窗口（进行中窗口的错过留到窗口结束再补响）；
      * includeActive=true 时把进行中窗口已过去的部分也算上（用于改配置/关闭屏蔽时立即释放）。
+     * extraIntervals：一次性静音区间（如手动免打扰会话，[start, end)），与周期窗口合并检测；
+     * 区间需已结束（end <= until 由调用方保证）。周期配置无效时仅按 extraIntervals 检测。
      */
     fun missedInWindows(
         c: QuietConfig,
         sources: List<Source>,
         fromExcl: LocalDateTime,
         until: LocalDateTime,
-        includeActive: Boolean
+        includeActive: Boolean,
+        extraIntervals: List<Pair<LocalDateTime, LocalDateTime>> = emptyList()
     ): List<Missed> {
-        if (!c.valid || !until.isAfter(fromExcl)) return emptyList()
+        if (!until.isAfter(fromExcl)) return emptyList()
         val intervals = ArrayList<Pair<LocalDateTime, LocalDateTime>>()
-        var d = fromExcl.minusDays(1).toLocalDate()
-        val lastDay = until.toLocalDate()
-        while (!d.isAfter(lastDay)) {
-            if (d.dayOfWeek.value in c.days) {
-                val (s, e) = windowOf(d, c)
-                val ended = !e.isAfter(until)
-                if (ended || (includeActive && !s.isAfter(until))) intervals += s to e
+        if (c.valid) {
+            var d = fromExcl.minusDays(1).toLocalDate()
+            val lastDay = until.toLocalDate()
+            while (!d.isAfter(lastDay)) {
+                if (d.dayOfWeek.value in c.days) {
+                    val (s, e) = windowOf(d, c)
+                    val ended = !e.isAfter(until)
+                    if (ended || (includeActive && !s.isAfter(until))) intervals += s to e
+                }
+                d = d.plusDays(1)
             }
-            d = d.plusDays(1)
         }
+        intervals += extraIntervals
         if (intervals.isEmpty()) return emptyList()
 
         val out = ArrayList<Missed>()

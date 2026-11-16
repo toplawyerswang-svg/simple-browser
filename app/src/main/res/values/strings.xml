@@ -96,4 +96,17 @@
     <string name="watch_battery_title">允许后台实时监听？</string>
     <string name="watch_battery_message">锁屏后系统可能限制网络，提醒会延迟。\n\n允许“忽略电池优化”可保持实时通道；荣耀 / 华为手机还需在“应用启动管理”中允许本应用自启动与后台活动。</string>
     <string name="watch_battery_go">去设置</string>
+
+    <!-- 免打扰 -->
+    <string name="dnd_title">免打扰</string>
+    <string name="dnd_summary_off_fmt">已关闭 · 开启后 %1$d 小时自动退出</string>
+    <string name="dnd_summary_on_fmt">免打扰中 · %1$s 自动退出（剩 %2$s）</string>
+    <string name="dnd_dialog_title">免打扰时长</string>
+    <string name="dnd_hours_hint">自动退出时长（小时）</string>
+    <string name="dnd_preview_off_fmt">开启后将静音 %1$d 小时，退出时统一补响错过的提醒</string>
+    <string name="dnd_preview_on_fmt">当前免打扰中，将静音至 %1$s</string>
+    <string name="dnd_invalid_hours">请输入 %1$d–%2$d 之间的整数小时</string>
+    <string name="dnd_hint">免打扰期间提醒到点不响铃；退出后（自动到期或手动关闭）统一补响错过的提醒。修改时长对下一次开启生效。</string>
+    <string name="dnd_save">保存</string>
+    <string name="dnd_cancel">取消</string>
 </resources>

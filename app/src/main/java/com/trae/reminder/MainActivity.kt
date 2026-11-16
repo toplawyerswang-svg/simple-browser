@@ -39,12 +39,14 @@ import com.trae.reminder.data.Reminder
 import com.trae.reminder.data.ReminderStore
 import com.trae.reminder.data.SyncEngine
 import com.trae.reminder.logic.AlarmScheduler
+import com.trae.reminder.logic.DndManager
 import com.trae.reminder.logic.QuietConfig
 import com.trae.reminder.logic.QuietHours
 import com.trae.reminder.logic.ReminderQuery
 import com.trae.reminder.logic.ReminderState
 import com.trae.reminder.logic.SyncScheduler
 import com.trae.reminder.logic.TimeText
+import java.time.Duration
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Collections
@@ -75,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private var syncInFlight = false
     private var suppressQuietSwitch = false
     private var suppressWatchSwitch = false
+    private var suppressDndSwitch = false
     private var refreshReceiverRegistered = false
 
     private val refreshReceiver = object : BroadcastReceiver() {
@@ -98,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         setupExactAlarmWarning()
         setupQuietSection()
         setupWatchSection()
+        setupDndSection()
         requestNeededPermissions()
         SyncScheduler.schedule(this)
         StatusService.start(this)
@@ -124,6 +128,7 @@ class MainActivity : AppCompatActivity() {
         StatusService.start(this)
         updateQuietSummary()
         updateWatchSummary()
+        updateDndSummary()
         loadFromStore()
         if (!syncInFlight && shouldSyncOnResume()) sync(notify = false)
     }
@@ -734,6 +739,87 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(R.string.watch_battery_go) { _, _ -> requestIgnoreBatteryOptimizations() }
             .setNegativeButton(R.string.cancel_action, null)
             .show()
+    }
+
+    // ---------------------------------------------------------------- 免打扰
+
+    private fun setupDndSection() {
+        findViewById<SwitchMaterial>(R.id.switchDnd).setOnCheckedChangeListener { _, checked ->
+            if (suppressDndSwitch) return@setOnCheckedChangeListener
+            if (checked) {
+                DndManager.enable(this)
+            } else {
+                DndManager.disable(this, manual = true)
+            }
+            updateDndSummary()
+        }
+        findViewById<View>(R.id.layoutDnd).setOnClickListener { showDndDialog() }
+        // 重挂可能丢失的自动退出闹钟；已过点时闹钟立即触发，走正常退出 + 补响
+        DndManager.scheduleExit(this)
+        updateDndSummary()
+    }
+
+    private fun updateDndSummary() {
+        val sw = findViewById<SwitchMaterial>(R.id.switchDnd)
+        suppressDndSwitch = true
+        sw.isChecked = DndManager.isActive(this)
+        suppressDndSwitch = false
+        val tv = findViewById<TextView>(R.id.tvDndSummary)
+        val until = DndManager.activeUntil(this)
+        tv.text = if (until == null) {
+            getString(R.string.dnd_summary_off_fmt, DndManager.hours(this))
+        } else {
+            val remain = Duration.between(LocalDateTime.now(), until)
+            val remainText = if (remain.toHours() > 0) {
+                "${remain.toHours()} 小时 ${remain.toMinutes() % 60} 分"
+            } else {
+                "${remain.toMinutes()} 分钟"
+            }
+            getString(R.string.dnd_summary_on_fmt, until.toLocalTime().toString(), remainText)
+        }
+    }
+
+    private fun showDndDialog() {
+        val view = layoutInflater.inflate(R.layout.dialog_dnd, null)
+        val input = view.findViewById<TextInputEditText>(R.id.inputDndHours)
+        val tvPreview = view.findViewById<TextView>(R.id.tvDndPreview)
+        input.setText(DndManager.hours(this).toString())
+
+        fun refreshPreview() {
+            val until = DndManager.activeUntil(this)
+            tvPreview.text = if (until != null) {
+                getString(R.string.dnd_preview_on_fmt, until.toLocalTime().toString())
+            } else {
+                val h = input.text?.toString()?.trim()?.toLongOrNull() ?: DndManager.hours(this)
+                getString(R.string.dnd_preview_off_fmt, h)
+            }
+        }
+        input.doAfterTextChanged { refreshPreview() }
+        refreshPreview()
+
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dnd_dialog_title)
+            .setView(view)
+            .setPositiveButton(R.string.dnd_save, null)
+            .setNegativeButton(R.string.dnd_cancel, null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val h = input.text?.toString()?.trim()?.toLongOrNull()
+                if (h == null || h < DndManager.MIN_HOURS || h > DndManager.MAX_HOURS) {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.dnd_invalid_hours, DndManager.MIN_HOURS, DndManager.MAX_HOURS),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                DndManager.setHours(this, h)
+                updateDndSummary()
+                dlg.dismiss()
+            }
+        }
+        dlg.show()
     }
 
     private fun showQuietDialog() {

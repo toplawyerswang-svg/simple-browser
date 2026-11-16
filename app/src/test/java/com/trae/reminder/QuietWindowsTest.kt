@@ -152,4 +152,76 @@ class QuietWindowsTest {
         assertNull(QuietWindows.latestEndedEnd(off, t("2026-09-23 10:00:00")))
         assertNull(QuietWindows.nextEndAfter(off, t("2026-09-23 10:00:00")))
     }
+
+    // ---------------- 免打扰区间（extraIntervals）----------------
+
+    private val dndInterval = t("2026-09-22 12:00:00") to t("2026-09-22 16:00:00")
+
+    @Test
+    fun missed_inside_extra_interval_detected_without_quiet_config() {
+        // 周期屏蔽未启用，仅手动免打扰区间：区间内触发点应被检出
+        val src = QuietWindows.Source("r5", "开会提醒", "2026-09-22 14:00:00", "once", null)
+        val missed = QuietWindows.missedInWindows(
+            QuietConfig(enabled = false), listOf(src),
+            fromExcl = t("2026-09-22 11:00:00"),
+            until = t("2026-09-22 16:00:00"),
+            includeActive = false,
+            extraIntervals = listOf(dndInterval)
+        )
+        assertEquals(1, missed.size)
+        assertEquals("r5", missed[0].source.id)
+        assertEquals(t("2026-09-22 14:00:00"), missed[0].at)
+    }
+
+    @Test
+    fun missed_in_both_window_and_extra_interval_counted_once() {
+        // 触发点既在周期窗口又在免打扰区间：只补响一次
+        val src = QuietWindows.Source("r6", "双静音", "2026-09-21 23:00:00", "once", null)
+        val missed = QuietWindows.missedInWindows(
+            weekdayNight, listOf(src),
+            fromExcl = t("2026-09-21 21:00:00"),
+            until = t("2026-09-22 08:00:00"),
+            includeActive = false,
+            extraIntervals = listOf(t("2026-09-21 22:30:00") to t("2026-09-22 02:00:00"))
+        )
+        assertEquals(1, missed.size)
+    }
+
+    @Test
+    fun missed_outside_extra_interval_not_counted() {
+        // 免打扰区间外的触发点不算错过
+        val inside = QuietWindows.Source("r5", "区间内", "2026-09-22 14:00:00", "once", null)
+        val outside = QuietWindows.Source("r7", "区间外", "2026-09-22 18:00:00", "once", null)
+        val missed = QuietWindows.missedInWindows(
+            QuietConfig(enabled = false), listOf(inside, outside),
+            fromExcl = t("2026-09-22 11:00:00"),
+            until = t("2026-09-22 20:00:00"),
+            includeActive = false,
+            extraIntervals = listOf(dndInterval)
+        )
+        assertEquals(listOf("r5"), missed.map { it.source.id })
+    }
+
+    @Test
+    fun missed_extra_interval_start_inclusive_end_exclusive() {
+        // 提醒定在区间开始时刻 12:00 整（含起点）应算错过；区间结束时刻 16:00 整不算
+        val atStart = QuietWindows.Source("r8", "起点提醒", "2026-09-22 12:00:00", "once", null)
+        val missedStart = QuietWindows.missedInWindows(
+            QuietConfig(enabled = false), listOf(atStart),
+            fromExcl = t("2026-09-22 11:00:00"),
+            until = t("2026-09-22 20:00:00"),
+            includeActive = false,
+            extraIntervals = listOf(dndInterval)
+        )
+        assertEquals(1, missedStart.size)
+        val atEnd = QuietWindows.Source("r9", "终点提醒", "2026-09-22 16:00:00", "once", null)
+        val missedEnd = QuietWindows.missedInWindows(
+            QuietConfig(enabled = false), listOf(atEnd),
+            fromExcl = t("2026-09-22 11:00:00"),
+            until = t("2026-09-22 20:00:00"),
+            includeActive = false,
+            extraIntervals = listOf(dndInterval)
+        )
+        assertTrue(missedEnd.isEmpty())
+    }
 }
