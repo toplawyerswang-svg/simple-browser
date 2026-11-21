@@ -7,7 +7,7 @@ import uuid
 from calendar import monthrange
 from datetime import datetime, timedelta
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, g, jsonify, request, send_file
 import waitress
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -288,6 +288,8 @@ def index():
                 "GET  /api/reminder/reminders/{id}",
                 "PUT  /api/reminder/reminders/{id}",
                 "DELETE /api/reminder/reminders/{id}",
+                "GET  /api/reminder/app/version",
+                "GET  /api/reminder/app/apk",
             ],
         }
     )
@@ -514,6 +516,50 @@ def reminder_reports(rid):
         ).fetchall()
     ]
     return jsonify({"ok": True, "data": {"reminder_id": rid, "receipts": receipts, "executions": executions}})
+
+
+# ---------------------------------------------------------------- APP 自更新（只读）
+
+APK_DIR = CONFIG.get("apk_dir") or os.path.join(BASE_DIR, "apk")
+APK_MIME = "application/vnd.android.package-archive"
+
+
+def read_apk_manifest():
+    """读取 APP 更新清单；未发布或文件损坏返回 None。
+
+    清单由 publish_apk.py 发布时写入 <apk_dir>/manifest.json，本服务只读不写，
+    因此发布新版本无需重启服务。
+    """
+    path = os.path.join(APK_DIR, "manifest.json")
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+@app.get("/api/reminder/app/version")
+def app_update_manifest():
+    if not check_api_key():
+        return jsonify({"ok": False, "error": "缺少或错误的 X-Api-Key"}), 401
+    return jsonify({"ok": True, "data": read_apk_manifest()})
+
+
+@app.get("/api/reminder/app/apk")
+def app_update_apk():
+    if not check_api_key():
+        return jsonify({"ok": False, "error": "缺少或错误的 X-Api-Key"}), 401
+    manifest = read_apk_manifest()
+    if not manifest:
+        return jsonify({"ok": False, "error": "尚未发布更新"}), 404
+    # 文件名只取 basename，清单即使被写入相对路径也不会穿越出 apk_dir
+    name = os.path.basename(str(manifest.get("file") or ""))
+    path = os.path.join(APK_DIR, name) if name else ""
+    if not name or not os.path.isfile(path):
+        return jsonify({"ok": False, "error": "更新包文件缺失"}), 404
+    log.info("apk download: file=%s", name)
+    return send_file(path, mimetype=APK_MIME)
 
 
 @app.errorhandler(404)

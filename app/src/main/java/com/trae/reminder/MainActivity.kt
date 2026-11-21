@@ -26,6 +26,7 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
@@ -39,6 +40,7 @@ import com.trae.reminder.data.Reminder
 import com.trae.reminder.data.ReminderStore
 import com.trae.reminder.data.SyncEngine
 import com.trae.reminder.logic.AlarmScheduler
+import com.trae.reminder.logic.AppUpdater
 import com.trae.reminder.logic.DndManager
 import com.trae.reminder.logic.QuietConfig
 import com.trae.reminder.logic.QuietHours
@@ -49,6 +51,7 @@ import com.trae.reminder.logic.TimeText
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.io.File
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -79,6 +82,15 @@ class MainActivity : AppCompatActivity() {
     private var suppressWatchSwitch = false
     private var suppressDndSwitch = false
     private var refreshReceiverRegistered = false
+    private var updateChecking = false
+    private var pendingUpdateFile: File? = null
+
+    /** 从「安装未知应用」授权页返回后继续未完成的安装 */
+    private val installPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        tryInstallPendingUpdate()
+    }
 
     private val refreshReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -102,6 +114,7 @@ class MainActivity : AppCompatActivity() {
         setupQuietSection()
         setupWatchSection()
         setupDndSection()
+        setupUpdateSection()
         requestNeededPermissions()
         SyncScheduler.schedule(this)
         StatusService.start(this)
@@ -909,6 +922,134 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dlg.show()
+    }
+
+    // ---------------------------------------------------------------- APP 自更新
+
+    private fun setupUpdateSection() {
+        val (_, name) = AppUpdater.installedVersion(this)
+        findViewById<TextView>(R.id.tvUpdateSummary).text =
+            getString(R.string.update_summary_fmt, name)
+        findViewById<View>(R.id.layoutUpdate).setOnClickListener { checkForUpdate() }
+    }
+
+    private fun checkForUpdate() {
+        if (updateChecking) return
+        updateChecking = true
+        findViewById<TextView>(R.id.tvUpdateSummary).text = getString(R.string.update_checking)
+        Thread {
+            val result = runCatching { ApiClient.fetchUpdateManifest() }
+            runOnUiThread {
+                updateChecking = false
+                val (_, currentName) = AppUpdater.installedVersion(this)
+                findViewById<TextView>(R.id.tvUpdateSummary).text =
+                    getString(R.string.update_summary_fmt, currentName)
+                val e = result.exceptionOrNull()
+                if (e != null) {
+                    toast(ApiClient.friendlyMessage(e))
+                    return@runOnUiThread
+                }
+                val info = AppUpdater.parseManifest(result.getOrNull())
+                if (info == null) {
+                    toast(getString(R.string.update_none_published))
+                    return@runOnUiThread
+                }
+                val (code, _) = AppUpdater.installedVersion(this)
+                if (!AppUpdater.isUpdateAvailable(info, code)) {
+                    toast(getString(R.string.update_latest_fmt, currentName))
+                    return@runOnUiThread
+                }
+                showUpdateDialog(info)
+            }
+        }.start()
+    }
+
+    private fun showUpdateDialog(info: AppUpdater.UpdateInfo) {
+        findViewById<TextView>(R.id.tvUpdateSummary).text =
+            getString(R.string.update_found_fmt, info.versionName)
+        val (_, currentName) = AppUpdater.installedVersion(this)
+        val msg = buildString {
+            append(getString(R.string.update_dialog_versions_fmt, currentName, info.versionName))
+            append('\n')
+            append(getString(R.string.update_dialog_size_fmt, formatMb(info.size)))
+            if (info.notes.isNotBlank()) {
+                append("\n\n")
+                append(info.notes)
+            }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.update_available_title_fmt, info.versionName))
+            .setMessage(msg)
+            .setPositiveButton(R.string.update_download) { _, _ -> downloadUpdate(info) }
+            .setNegativeButton(R.string.update_later, null)
+            .show()
+    }
+
+    private fun downloadUpdate(info: AppUpdater.UpdateInfo) {
+        val view = layoutInflater.inflate(R.layout.dialog_update_progress, null)
+        val pb = view.findViewById<ProgressBar>(R.id.pbUpdate)
+        val tvPct = view.findViewById<TextView>(R.id.tvUpdatePct)
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.update_download_progress_fmt, 0))
+            .setView(view)
+            .setCancelable(false)
+            .create()
+        dlg.show()
+        Thread {
+            val result = runCatching {
+                AppUpdater.downloadApk(this@MainActivity, info) { pct ->
+                    runOnUiThread {
+                        dlg.setTitle(getString(R.string.update_download_progress_fmt, pct))
+                        pb.progress = pct
+                        tvPct.text = getString(R.string.update_download_progress_fmt, pct)
+                    }
+                }
+            }
+            runOnUiThread {
+                result.fold(
+                    onSuccess = { file ->
+                        dlg.dismiss()
+                        if (AppUpdater.verify(file, info.sha256)) {
+                            pendingUpdateFile = file
+                            tryInstallPendingUpdate()
+                        } else {
+                            toast(getString(R.string.update_verify_fail))
+                        }
+                    },
+                    onFailure = { e ->
+                        runCatching { dlg.dismiss() }
+                        toast(getString(R.string.update_download_fail_fmt, ApiClient.friendlyMessage(e)))
+                    }
+                )
+            }
+        }.start()
+    }
+
+    private fun tryInstallPendingUpdate() {
+        val file = pendingUpdateFile ?: return
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            MaterialAlertDialogBuilder(this)
+                .setMessage(R.string.update_need_install_permission)
+                .setPositiveButton(R.string.update_go_settings) { _, _ ->
+                    installPermissionLauncher.launch(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+                .setNegativeButton(R.string.cancel_action, null)
+                .show()
+            return
+        }
+        pendingUpdateFile = null
+        runCatching { startActivity(AppUpdater.installIntent(this, file)) }
+            .onFailure { toast(getString(R.string.op_failed_fmt, it.message ?: "无法启动安装")) }
+    }
+
+    private fun formatMb(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1) String.format("%.1f MB", mb) else "${bytes / 1024} KB"
     }
 
     // ---------------------------------------------------------------- 工具

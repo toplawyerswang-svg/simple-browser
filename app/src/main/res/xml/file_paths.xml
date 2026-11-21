@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 共享路径：APP 自更新下载的安装包 -->
+<paths>
+    <cache-path
+        name="update"
+        path="update/" />
+</paths>

@@ -15,3 +15,7 @@ app/build/
 log
 shortcuts*.txt
 /dist/
+
+server/venv/
+.adbtmp/
+.zcode/

@@ -48,6 +48,12 @@ object ApiClient {
         request("POST", "/api/reminder/reports", arr)
     }
 
+    /** 拉取 APP 自更新清单；服务器未发布时 data 为 null */
+    fun fetchUpdateManifest(): JSONObject? {
+        val root = request("GET", "/api/reminder/app/version", null)
+        return root.optJSONObject("data")
+    }
+
     private fun request(method: String, path: String, body: Any?): JSONObject {
         val conn = URL("${ApiConfig.BASE_URL}$path").openConnection() as HttpURLConnection
         try {
