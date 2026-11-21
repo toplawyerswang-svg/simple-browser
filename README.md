@@ -143,6 +143,16 @@ curl -X POST http://8.133.194.29:8800/api/reminder/reminders \
 - 实时通道：`GET /watch` 最多挂起 110s；提醒表增删改时 `meta.version` 递增，长轮询立即返回。`threads=16` 以容纳挂起连接。
 - 部署验证：`server/test_watch.sh`（需在 ser8 本机运行，验证创建/删除唤醒与超时）；`server/patch_nginx.py` 用于给 reminder location 补超时配置。
 - 测试脚本：`server/test_api.ps1 -Base http://8.133.194.29:8800 -ApiKey <key> -Cleanup`
+- 注意：ser8 侧服务绑定 tailnet IP（config.json `host=100.100.19.0`），本机验证勿 curl 127.0.0.1。
+
+## APP 自更新（2026-11-22 上线）
+
+- 接口（与提醒同步同一 BASE_URL + X-Api-Key）：`GET /api/reminder/app/version`（版本清单 JSON，未发布时 `data:null`）、`GET /api/reminder/app/apk`（APK 文件流，mime `application/vnd.android.package-archive`）。
+- 存储：ser8 `/opt/reminder/apk/`（`manifest.json` + 安包文件）；服务端只读清单文件，**发布无需重启服务**；清单 `file` 字段仅取 basename，防路径穿越。
+- 发布新版本（在开发机仓库根执行）：`D:\python\python.exe server\publish_apk.py <apk路径> --notes "更新说明"`——自动 aapt2 读版本、算 sha256、scp（/tmp 中转 sudo 落位）、原子写清单、公网回读清单+全量下载逐一校验后才报成功。
+- 客户端交互：主界面「检查更新」行，手动点击触发；发现新版（versionCode 更大）弹窗展示版本/大小/更新说明 → 下载进度 → sha256 校验 → FileProvider 拉起系统安装器；Android 8+ 首次安装需授权「安装未知应用」，授权返回自动续装。
+- ⚠️ 更新包必须与已装包**同签名**才能覆盖安装：现役包全部由开发机 debug keystore 签名，**换电脑构建前先迁移 `~/.android/debug.keystore`**，否则用户端更新会被系统拒装（客户端会捕获并提示走软件站手动下载兜底）。
+- 版本台账：清单当前 = v1.3.1 (code 5)；带自更新功能的 v1.4.0 (code 6) 构建完成，待用户真机验证后再发布清单。
 
 ## APK 构建与安装
 
