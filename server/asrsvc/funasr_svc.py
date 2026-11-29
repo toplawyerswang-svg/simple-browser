@@ -79,7 +79,7 @@ def embed_sentence(ext, wav_data, s):
     return e
 
 
-def reconcile_speakers(info, wav_data):
+def reconcile_speakers(info, wav_data, dist=None):
     """funasr 标签 -> 全局标签（质心归并）。返回与 info 对齐的连续 spk 列表。"""
     ext = get_embedder()
     # 1. 每句提嵌入（失败句跳过）
@@ -114,7 +114,7 @@ def reconcile_speakers(info, wav_data):
     if len(lab_ids) >= 2:
         merged = AgglomerativeClustering(
             n_clusters=None, metric="cosine", linkage="average",
-            distance_threshold=SPK_CENTROID_DIST).fit_predict(C)
+            distance_threshold=SPK_CENTROID_DIST if dist is None else dist).fit_predict(C)
     else:
         merged = np.zeros(len(lab_ids), dtype=int)
     label_map = {lb: int(m) for lb, m in zip(lab_ids, merged)}
@@ -167,6 +167,12 @@ def transcribe():
     if f is None:
         return jsonify({"error": "no file"}), 400
     with_spk = request.form.get("diarize", "1") == "1"
+    # 每请求可覆盖质心归并阈值(2026-11-29 qunhui 短音频接入; 缺省=配置值, 轻舟既有行为不变):
+    # 同录音同人质心 ~0.1-0.3 / 异人 ~0.4-0.7, 0.65 是 >3h 病态长文件的校准值, 会把短对话全并成 1 人
+    try:
+        cent_dist = float(request.form.get("spk_centroid_dist", SPK_CENTROID_DIST))
+    except (TypeError, ValueError):
+        cent_dist = SPK_CENTROID_DIST
     with tempfile.TemporaryDirectory() as td:
         src = Path(td) / (f.filename or "audio")
         f.save(src)
@@ -193,7 +199,7 @@ def transcribe():
             if with_spk and len(info) >= 2:
                 try:  # 全局重聚类：修掉 funasr 按批次聚类的标签爆炸
                     wav_data = load_wav16k(wav)
-                    spk_list, n_raw, n_fin = reconcile_speakers(info, wav_data)
+                    spk_list, n_raw, n_fin = reconcile_speakers(info, wav_data, dist=cent_dist)
                 except Exception as ex:
                     print("global reconciliation failed, keep batch labels:", repr(ex), flush=True)
             elif not with_spk:
