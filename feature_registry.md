@@ -672,4 +672,5 @@
 | 哪一刀引入 | ee53541（F-50）：旧版 `AlertDialog.setItems` 原生列表高度自动受弹窗约束、永远可滚；F-50 换自绘 ScrollView+静态高度后引入。为何漏测：F-50 自测未覆盖「键盘开着拖动列表」路径 |
 | 修复    | 列表高度改 `min(内容高, 静态上限, 动态可用高)`：decorView 挂 `OnLayoutChangeListener`，每轮布局重算 动态可用高 = decor 实测高 −(parentPanel−root 实测的标题/按钮栏高) −(root 内搜索框+新建行实测高)，下限 120dp（实测不到时 chrome 按 150dp 经验值预留，宁小勿裁）；键盘开/关都会触发重排，目标高度没变不重复 requestLayout（无循环）；键盘不开时行为与 F-50 完全一致 |
 | 单测/构建 | 纯 UI 几何改动，无新纯逻辑；JUnitCore 直跑全量 **OK (236 tests)**；`assembleRelease` **v1.26.2/76**（6299238 字节，sha256 `e3795684…`），`aapt dump badging` = versionCode 76 / versionName 1.26.2 |
+| 验证    | **已发布 soft.orientlaw.cn 条目 id=2**（2026-11-29 用户指示发布）：文件 `ac0331ca-7d9d-4742-84ae-7e7311cf5950.apk`，6299238 字节，sha256 `e3795684…`；`/api/software/2/latest`=76/1.26.2，页面 200，口令 12368 解锁→令牌下载 200、字节与 sha256 与本地一致；回滚 SQL `/root/shareware-rollback-20261129-v1.26.2.sql`，旧包 v1.26.1 `69e5c43c-….apk` 留盘。用户将从手机 APP「版本更新」升级到 1.26.2 后自查搜索滚动 |
 | 未验证 | 真机滚动实测（截至发布设备未接入）：键盘开着拖动搜索结果列表能滚到底、取消按钮不被键盘盖住、键盘收起后列表恢复静态高度；顺带观察全列表滚动不回退 |
