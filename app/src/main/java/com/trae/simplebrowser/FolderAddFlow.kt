@@ -4,6 +4,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -64,11 +65,13 @@ object FolderAddFlow {
     }
 
     /**
-     * 选夹弹窗（2026-11-26 加关键词搜索）：搜索框 +「＋ 新建文件夹」常驻行 + 可滚动的文件夹列表。
+     * 选夹弹窗（2026-11-26 加关键词搜索；F-52 修键盘下搜索结果滚不动）：搜索框 +「＋ 新建文件夹」
+     * 常驻行 + 可滚动的文件夹列表。
      * - 搜索只过滤已有文件夹，「新建」永远可点（搜不到可当场建一个）；
      * - 没有文件夹时不出搜索框（只剩新建入口，搜也没意义）；
-     * - 列表高度取「内容高度」与「屏高预留键盘/标题/按钮后的上限」的较小值，
-     *   键盘弹出时不会把列表和取消按钮压在下面。
+     * - 列表高度 = min(内容高, 静态上限, 动态可用高)，随弹窗每轮布局重算。纯静态高度（F-50 原版）
+     *   在「结果少到 h=内容高（没有滚动范围）+ 键盘弹出压小弹窗可见高度」时，下半段结果被键盘
+     *   盖住且滚不动；动态项保证结果要么整体可见、要么滚得到底，取消按钮也不再被键盘压住。
      */
     private fun showPicker(activity: AppCompatActivity,
                            folders: List<AsrClient.FolderInfo>,
@@ -89,7 +92,32 @@ object FolderAddFlow {
             isFillViewport = false
         }
 
-        // render 引用 dialog / scroller 等，先声明后在下面赋值（Kotlin 局部函数可捕获 var）
+        // render 只算两个「理想高度」，最终高度统一在 applyListHeight 落（Kotlin 局部函数可捕获 var）
+        // contentH = 列表内容高；capH = 静态上限（屏高预留键盘/标题/按钮后的口径，键盘不开时生效）
+        var contentH = 0
+        var capH = 0
+        fun applyListHeight() {
+            if (contentH <= 0) return
+            val lp = scroller.layoutParams as? LinearLayout.LayoutParams ?: return
+            // 动态可用高 = 弹窗当前可见高（decor，键盘弹出被 ADJUST_RESIZE 压小）
+            //             − 标题/按钮栏实测高 − root 内除列表外的固定部分实测高。
+            // 首轮布局未完成时（decor/root 高还是 0）跳过，等布局回调再收。
+            var avail = Int.MAX_VALUE
+            val decor = dialog?.window?.decorView
+            if (decor != null && decor.height > 0 && root.height > 0) {
+                val others = root.height - (lp.height ?: 0)
+                val panel = decor.findViewById<View>(androidx.appcompat.R.id.parentPanel)
+                val chrome = panel?.let { it.height - root.height }?.takeIf { it > 0 }
+                    ?: dp(activity, 150)   // 实测不到标题/按钮高时按经验值预留，宁小勿裁
+                avail = (decor.height - chrome - others).coerceAtLeast(dp(activity, 120))
+            }
+            val target = minOf(contentH, capH, avail)
+            if (lp.height != target) {
+                lp.height = target
+                scroller.requestLayout()
+            }
+        }
+
         fun render(query: String) {
             val matched = FolderPicker.filter(folders, query) { it.name }
             listBox.removeAllViews()
@@ -114,13 +142,11 @@ object FolderAddFlow {
                         LinearLayout.LayoutParams.MATCH_PARENT, rowH))
                 }
             }
-            val cap = minOf(dp(activity, 320),
+            contentH = if (matched.isEmpty()) dp(activity, 96) else matched.size * rowH
+            capH = minOf(dp(activity, 320),
                 activity.resources.displayMetrics.heightPixels - dp(activity, 430))
                 .coerceAtLeast(dp(activity, 120))
-            val h = if (matched.isEmpty()) dp(activity, 96)
-                    else minOf(matched.size * rowH, cap)
-            (scroller.layoutParams as? LinearLayout.LayoutParams)?.height = h
-            scroller.requestLayout()
+            applyListHeight()
         }
 
         if (hasFolders) {
@@ -166,7 +192,14 @@ object FolderAddFlow {
             dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         dialog.show()
-        if (hasFolders) render("")
+        if (hasFolders) {
+            render("")
+            // 键盘弹出/收起都会改变弹窗可见高度：监听 decor 每轮布局，把列表高度
+            // 收到当前可用范围里（高度没变时 applyListHeight 直接跳过，不会循环）
+            dialog.window?.decorView?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                applyListHeight()
+            }
+        }
     }
 
     /** 弹窗列表行：统一 16sp/50dp/水波纹，文字色跟随主题（深色模式不隐形） */
