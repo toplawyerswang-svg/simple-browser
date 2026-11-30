@@ -47,8 +47,31 @@ object AsrTranscriptsJson {
             segments((if (preferMandarin) result.optJSONArray("mandarin_segments") else null)
                 ?: result.optJSONArray("segments")),
             speakerNames(result.optJSONObject("speaker_names")),
-            hasTimestamps, hasDiarize
-        ) { n -> context.getString(R.string.asr_speaker_label, n) }
+            hasTimestamps, hasDiarize,
+            fallbackSpeaker = { n -> context.getString(R.string.asr_speaker_label, n) },
+            paragraphs = parseParagraphGroups(result)
+        )
+
+    /** result.paragraphs → 1-based 分组（LLM 防幻觉分组的产物）；不恰好覆盖 1..N 时返回 null 回退平铺。 */
+    fun parseParagraphGroups(result: JSONObject): List<List<Int>>? {
+        val arr = result.optJSONArray("paragraphs") ?: return null
+        val groups = ArrayList<List<Int>>()
+        val flat = ArrayList<Int>()
+        for (i in 0 until arr.length()) {
+            val g = arr.optJSONArray(i) ?: return null
+            if (g.length() == 0) return null
+            val list = ArrayList<Int>()
+            for (j in 0 until g.length()) {
+                val n = g.optInt(j, -1)
+                if (n <= 0) return null
+                list.add(n)
+                flat.add(n)
+            }
+            groups.add(list)
+        }
+        val segCount = result.optJSONArray("segments")?.length() ?: return null
+        return if (flat == (1..segCount).toList()) groups else null
+    }
 
     /** 批量路径：任务选项取自 getTask 返回的 options；缺失时按内容推断。 */
     fun plainText(context: Context, result: JSONObject, options: JSONObject?): String =

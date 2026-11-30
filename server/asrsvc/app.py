@@ -776,6 +776,78 @@ def generate_summary_todos(st):
         _gen_inflight.discard(tid)
 
 
+# ---------------------------------------------------------------- 段落排版（防幻觉分组）
+
+def generate_paragraphs(st):
+    """LLM 只决定分组序号、绝不触碰文字（防幻觉）：输出 groups 序号分组，
+    代码校验恰好按序覆盖 1..N 后写入 result.paragraphs；失败静默不写。"""
+    tid = st.get("task_id") or ""
+    if not tid or tid in _gen_inflight:
+        return
+    _gen_inflight.add(tid)
+    try:
+        result = st.get("result") or {}
+        if result.get("paragraphs_done") or result.get("paragraphs"):
+            return  # 已生成过（可能分组失败），不重复消耗token
+        segs = result.get("segments") or []
+        if len(segs) < 4:
+            with _lock:
+                result["paragraphs_done"] = True
+            save_task(st)
+            return
+        listing = chr(10).join("[%d] %s" % (i, str(s.get("text", "")).strip())
+                               for i, s in enumerate(segs, 1))
+        rule_json = '{"groups": [[1,2,3],[4],[5,6,7,8]]}'
+        prompt = (
+            "下面是一段视频口播文案的转写，已按停顿切成编号片段。请按话题/场景把它们划分为自然段落。\n"
+            "规则：\n"
+            "1. 只输出 JSON 对象：" + rule_json + "\n"
+            "2. groups 内是片段编号；所有编号必须按原顺序、每个恰好出现一次（不许增、删、改序、重复）\n"
+            "3. 每组至少 1 个编号\n"
+            "4. 绝对禁止输出、改写、复述任何文字内容——你只输出编号分组\n\n片段：\n" + listing
+        )
+        groups = None
+        for _attempt in (1, 2):
+            content = ds_chat([{"role": "user", "content": prompt}], json_mode=True)
+            m = re.search(r"\{.*\}", content, re.S)
+            if not m:
+                continue
+            try:
+                cand = json.loads(m.group(0)).get("groups")
+            except Exception:
+                continue
+            flat = []
+            valid = isinstance(cand, list) and len(cand) > 0
+            if valid:
+                for g in cand:
+                    if not isinstance(g, list) or not g:
+                        valid = False
+                        break
+                    for n in g:
+                        if not isinstance(n, int):
+                            valid = False
+                            break
+                        flat.append(n)
+            if valid and flat == list(range(1, len(segs) + 1)):
+                groups = cand
+                break
+        if groups:
+            with _lock:
+                result["paragraphs"] = groups
+                result["paragraphs_done"] = True
+            save_task(st)
+            print("paragraphs generated for", tid, "groups=%d" % len(groups), flush=True)
+        else:
+            with _lock:
+                result["paragraphs_done"] = True
+            save_task(st)
+            print("paragraphs validation failed after retry:", tid, flush=True)
+    except Exception as e:
+        print("paragraphs generation failed:", e, flush=True)
+    finally:
+        _gen_inflight.discard(tid)
+
+
 def _is_douyin_dl_url(url):
     try:
         host = (urlparse(url).hostname or "").lower()
@@ -958,6 +1030,9 @@ def worker(tid):
         st["status"] = "SUCCEEDED"
         st["stage"] = ""
         save_task(st)
+        if st.get("source") == "douyin":
+            # 口播文案异步生成分段排版（LLM 只输出序号分组，防幻觉见 generate_paragraphs）
+            threading.Thread(target=generate_paragraphs, args=(st,), daemon=True).start()
     except Exception as e:
         st["status"] = "FAILED"
         st["error"] = str(e)[:500]

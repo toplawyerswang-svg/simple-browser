@@ -280,6 +280,15 @@ class AsrResultActivity : AppCompatActivity() {
         segBlocks.clear()
         segTexts.clear()
         fallbackNames.clear()
+        // 段落排版（F-53.1）：服务端 LLM 防幻觉分组的段落起点，组间加大间距
+        val paraStarts = HashSet<Int>()
+        AsrTranscriptsJson.parseParagraphGroups(resultJson)?.let { groups ->
+            var cursor = 0
+            for (g in groups) {
+                paraStarts.add(cursor)
+                cursor += g.size
+            }
+        }
         // 颜色按说话人首次出现顺序分配：同一说话人全程同色，跨设备/分享页规则一致
         colorOrder.clear()
         for (seg in activeSegments()) {
@@ -288,10 +297,10 @@ class AsrResultActivity : AppCompatActivity() {
         val toggle = findViewById<Button>(R.id.asr_toggle_lang)
         toggle.setText(if (showMandarin) R.string.asr_btn_show_original else R.string.asr_btn_show_mandarin)
         val density = resources.displayMetrics.density
-        for (seg in activeSegments()) {
+        activeSegments().forEachIndexed { idx, seg ->
             val block = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, (10 * density).toInt(), 0, (10 * density).toInt())
+                setPadding(0, ((if (idx in paraStarts && idx > 0) 30 else 10) * density).toInt(), 0, (10 * density).toInt())
             }
             val labelParts = mutableListOf<String>()
             val speaker = speakerDisplayLabel(seg.speaker)
