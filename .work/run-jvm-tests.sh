@@ -34,6 +34,7 @@ MSYS2_ARG_CONV_EXCL="*" java -cp "$CP" org.junit.runner.JUnitCore \
   com.trae.simplebrowser.core.DownloadFilenameTest \
   com.trae.simplebrowser.core.DownloadPayloadTest \
   com.trae.simplebrowser.core.DownloadStoreLogicTest \
+  com.trae.simplebrowser.core.FolderDeepLinkTest \
   com.trae.simplebrowser.core.FolderPickerTest \
   com.trae.simplebrowser.core.HistoryStoreTest \
   com.trae.simplebrowser.core.HttpAuthEntriesTest \

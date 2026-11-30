@@ -23,6 +23,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.trae.simplebrowser.core.FolderDeepLink
 import com.trae.simplebrowser.core.KickoffHistory
 import com.trae.simplebrowser.core.YjKickoffText
 import com.trae.simplebrowser.databinding.ActivityFolderBinding
@@ -63,10 +64,18 @@ class FolderActivity : AppCompatActivity() {
     private val ttlValues = intArrayOf(1, 24, 72, 168, 720)
     private val opensValues = intArrayOf(1, 5, 10, 0)
 
+    // 深链直达（分享页「进入资料夹 / 分享资料夹」）：带 fid 打开时跳过列表直接进详情；
+    // autoShare=进详情数据加载完成后再弹原生「有效期/打开次数」分享参数框（只弹一次）
+    private var pendingFolderId: String? = null
+    private var pendingAutoShare = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityFolderBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // 深链直达：分享页带 fid 打开，列表加载后直接进详情（详情数据回来后再决定是否弹分享框）
+        pendingFolderId = intent?.getStringExtra(EXTRA_FOLDER_ID)?.takeIf { it.isNotBlank() }
+        pendingAutoShare = intent?.getBooleanExtra(EXTRA_AUTO_SHARE, false) == true
         binding.btnBack.setOnClickListener {
             if (detail != null) exitDetail() else finish()
         }
@@ -142,6 +151,7 @@ class FolderActivity : AppCompatActivity() {
                     folders = list
                     adapter.notifyDataSetChanged()
                     renderFolderEmpty()
+                    openPendingFolder()
                 }
             } catch (e: Exception) {
                 uiError(e)
@@ -180,11 +190,29 @@ class FolderActivity : AppCompatActivity() {
                     binding.folderList.visibility = if (empty) View.GONE else View.VISIBLE
                     binding.folderEmptyHint.visibility = if (empty) View.VISIBLE else View.GONE
                     binding.folderEmptyHint.text = getString(R.string.folder_detail_empty)
+                    // 深链带 share=1：详情数据到位后再弹原生分享参数框（可选有效期/打开次数）
+                    if (pendingAutoShare) {
+                        pendingAutoShare = false
+                        promptShareOptions()
+                    }
                 }
             } catch (e: Exception) {
                 uiError(e)
             }
         }.start()
+    }
+
+    /** 深链直达：在已加载的文件夹列表里定位目标夹并进详情；找不到给明确提示，停留在列表。 */
+    private fun openPendingFolder() {
+        val fid = pendingFolderId ?: return
+        pendingFolderId = null
+        val f = folders.firstOrNull { it.folderId.equals(fid, ignoreCase = true) }
+        if (f == null) {
+            pendingAutoShare = false
+            toast(R.string.folder_not_found)
+            return
+        }
+        openFolder(f)
     }
 
     // ---------- 研究部绑定（详情态信息条 + 「⋯」菜单弹窗 + 一键建档）
@@ -1644,5 +1672,16 @@ class FolderActivity : AppCompatActivity() {
                 Toast.makeText(this, errText(e), Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    companion object {
+        private const val EXTRA_FOLDER_ID = "extra_folder_id"
+        private const val EXTRA_AUTO_SHARE = "extra_auto_share"
+
+        /** 分享页深链打开：直接进指定资料夹；autoShare=true 时详情加载完弹原生分享参数框。 */
+        fun intent(context: Context, folderId: String, autoShare: Boolean): Intent =
+            Intent(context, FolderActivity::class.java)
+                .putExtra(EXTRA_FOLDER_ID, folderId)
+                .putExtra(EXTRA_AUTO_SHARE, autoShare)
     }
 }

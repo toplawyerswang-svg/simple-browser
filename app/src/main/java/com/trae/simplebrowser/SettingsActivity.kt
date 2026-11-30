@@ -42,6 +42,7 @@ import com.trae.simplebrowser.core.AsrTranscripts
 import com.trae.simplebrowser.core.DownloadKind
 import com.trae.simplebrowser.core.DownloadRecord
 import com.trae.simplebrowser.core.DownloadStatus
+import com.trae.simplebrowser.core.FolderDeepLink
 import com.trae.simplebrowser.databinding.ActivitySettingsBinding
 import java.io.File
 import java.text.SimpleDateFormat
@@ -1289,6 +1290,15 @@ class SettingsActivity : AppCompatActivity() {
                 loadWithOverviewMode = true
             }
             wv.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: android.webkit.WebResourceRequest
+                ): Boolean = handleFolderDeepLink(request.url?.toString())
+
+                @Suppress("OVERRIDE_DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                    handleFolderDeepLink(url)
+
                 override fun onPageFinished(view: WebView, url: String) {
                     // 分享页「移入资料夹」按钮揭示：与主浏览器同一套 owner 注入
                     AsrOwnerInject.inject(this@SettingsActivity, view, url)
@@ -1324,6 +1334,13 @@ class SettingsActivity : AppCompatActivity() {
             destroy()
         }
         wxPreviewWebView = null
+    }
+
+    /** 分享页深链：lightboat://asr/folder/<fid>[?share=1] → 原生资料夹详情（设置页预览入口）。 */
+    private fun handleFolderDeepLink(url: String?): Boolean {
+        val t = FolderDeepLink.parse(url) ?: return false
+        startActivity(FolderActivity.intent(this, t.folderId, t.autoShare))
+        return true
     }
 
     private fun wxPreviewVisible(): Boolean =

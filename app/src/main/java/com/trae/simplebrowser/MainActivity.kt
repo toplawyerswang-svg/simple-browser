@@ -54,6 +54,7 @@ import com.trae.simplebrowser.core.DouyinLink
 import com.trae.simplebrowser.core.DownloadPayload
 import com.trae.simplebrowser.core.DownloadRecord
 import com.trae.simplebrowser.core.DownloadStatus
+import com.trae.simplebrowser.core.FolderDeepLink
 import com.trae.simplebrowser.core.HistoryStore
 import com.trae.simplebrowser.core.HttpAuthEntries
 import com.trae.simplebrowser.core.HttpAuthStore
@@ -2010,6 +2011,14 @@ class MainActivity : AppCompatActivity() {
     private fun handleExternalOrSpecialUri(uri: Uri): Boolean {
         val scheme = uri.scheme.orEmpty().lowercase()
         if (scheme == "http" || scheme == "https") return false
+
+        // 分享页「进入资料夹 / 分享资料夹」：唤起原生完整资料夹详情（share=1 进夹后弹分享参数框）
+        if (scheme == FolderDeepLink.SCHEME) {
+            FolderDeepLink.parse(uri.toString())?.let { t ->
+                startActivity(FolderActivity.intent(this, t.folderId, t.autoShare))
+                return true
+            }
+        }
 
         if (scheme == "baiduboxapp") {
             val target = uri.getQueryParameter("url").orEmpty()

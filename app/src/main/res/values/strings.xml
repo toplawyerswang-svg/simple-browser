@@ -429,6 +429,7 @@
     <string name="folder_detail_empty">文件夹为空\n\n去两个列表长按记录移入</string>
     <string name="folder_open">打开</string>
     <string name="folder_item_dead">条目已失效</string>
+    <string name="folder_not_found">资料夹不存在或无权访问</string>
     <string name="folder_add_action">移入文件夹</string>
     <string name="folder_add_to">移入文件夹（%1$s）</string>
     <string name="folder_new_and_add">＋ 新建文件夹</string>
