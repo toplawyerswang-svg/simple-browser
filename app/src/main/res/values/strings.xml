@@ -48,6 +48,7 @@
     <string name="asr_progress_preparing">正在准备处理…</string>
     <!-- 微信聊天记录转存 -->
     <string name="wxchat_toast_started">已开始转存聊天记录，请保持网络畅通</string>
+    <string name="wxchat_bg_deferred">现在无法开始转存，回到轻舟浏览器后自动开始</string>
     <string name="wxchat_progress_title">聊天记录转存</string>
     <string name="wxchat_pill_copy">正在读取聊天记录…</string>
     <string name="wxchat_pill_upload">正在上传聊天记录 %d%%</string>
@@ -583,6 +584,14 @@
     <string name="douyin_recent_title">最近提取</string>
     <string name="douyin_recent_empty">还没有提取记录</string>
     <string name="douyin_err_no_link">未识别到抖音链接，请粘贴完整分享文案或链接</string>
+    <string name="douyin_bg_toast">已在后台提取，完成后通知你，可以继续做别的事</string>
+    <string name="douyin_sniff_busy">已有提取任务在后台进行，请等它完成</string>
+    <string name="douyin_sniff_fail">后台解析未成功（未取到视频），可稍后重试</string>
+    <string name="douyin_pill_resolving_bg">抖音文案：后台解析中（%1$d 秒）…</string>
+    <string name="douyin_clip_btn">从剪贴板提取</string>
+    <string name="douyin_clip_found">发现抖音链接 · 点此提取文案</string>
+    <string name="douyin_clip_empty">剪贴板里没有抖音链接</string>
+    <string name="douyin_deferred_toast">已记录提取请求，回到轻舟浏览器后自动开始</string>
     <string name="douyin_meta_done">已完成</string>
     <string name="douyin_meta_failed">提取失败</string>
     <string name="douyin_meta_running">%1$s</string>

@@ -30,6 +30,64 @@ object AppPrefs {
     private const val KEY_SHARE_MAX_OPENS = "share_max_opens"
     private const val KEY_ASR_RESULT_TEXT_SIZE = "asr_result_text_size"
     private const val KEY_ASR_RESULT_SCROLL = "asr_result_scroll_"
+    private const val KEY_DOUYIN_PENDING_SNIFF = "douyin_pending_sniff"
+    private const val KEY_DOUYIN_DEFERRED_SUBMIT = "douyin_deferred_submit"
+    private const val KEY_DOUYIN_CLIP_SEEN = "douyin_clip_seen"
+
+    /** 抖音后台嗅探待办（url/title/ts JSON）：嗅探中途进程被杀/宿主销毁时留档，
+     *  MainActivity 回前台自动续跑（DouyinFlow.resumePendingSniff）。 */
+    fun getDouyinPendingSniff(context: Context): Triple<String, String, Long>? {
+        val s = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DOUYIN_PENDING_SNIFF, null) ?: return null
+        val o = runCatching { JSONObject(s) }.getOrNull() ?: return null
+        val url = o.optString("url")
+        return if (url.isEmpty()) null else Triple(url, o.optString("title"), o.optLong("ts"))
+    }
+
+    fun setDouyinPendingSniff(context: Context, url: String, title: String?) {
+        val o = JSONObject().put("url", url).put("title", title ?: "")
+            .put("ts", System.currentTimeMillis())
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_DOUYIN_PENDING_SNIFF, o.toString()).apply()
+    }
+
+    fun clearDouyinPendingSniff(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_DOUYIN_PENDING_SNIFF).apply()
+    }
+
+    /** 抖音延迟提交（嗅探完成后后台时机启动服务被拒时留档，回前台重提）。 */
+    fun getDouyinDeferredSubmit(context: Context): List<String>? {
+        val s = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DOUYIN_DEFERRED_SUBMIT, null) ?: return null
+        val o = runCatching { JSONObject(s) }.getOrNull() ?: return null
+        val media = o.optString("media")
+        return if (media.isEmpty()) null
+        else listOf(media, o.optString("page"), o.optString("title"), o.optString("dedup"))
+    }
+
+    fun setDouyinDeferredSubmit(context: Context, mediaUrl: String, pageUrl: String,
+                                displayTitle: String, dedupKey: String) {
+        val o = JSONObject().put("media", mediaUrl).put("page", pageUrl)
+            .put("title", displayTitle).put("dedup", dedupKey)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_DOUYIN_DEFERRED_SUBMIT, o.toString()).apply()
+    }
+
+    fun clearDouyinDeferredSubmit(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_DOUYIN_DEFERRED_SUBMIT).apply()
+    }
+
+    /** 剪贴板上次提示过的抖音链接：同一条只提示一次，不反复打扰。 */
+    fun getDouyinClipSeen(context: Context): String? =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DOUYIN_CLIP_SEEN, null)
+
+    fun setDouyinClipSeen(context: Context, link: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_DOUYIN_CLIP_SEEN, link).apply()
+    }
 
     /** 转写结果页正文字号（sp，13~24）：阅读体验偏好，跨会话保留（F-53）。 */
     fun getAsrResultTextSize(context: Context): Int =

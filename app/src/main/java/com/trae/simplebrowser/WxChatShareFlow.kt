@@ -81,10 +81,28 @@ object WxChatShareFlow {
         }
     }
 
+    /** 后台时机启动被拒的待转存（Android 12+ 后台禁止 startForegroundService）：
+     *  回前台自动开跑，不丢用户的转存动作。 */
+    private data class DeferredStart(val items: List<AsrShareFlow.MediaItem>,
+                                     val appendTo: String?, val appendTitle: String?)
+    private val deferredStarts = ArrayDeque<DeferredStart>()
+
     private fun startTransfer(activity: MainActivity, items: List<AsrShareFlow.MediaItem>,
                               appendTo: String?, appendTitle: String?) {
         Toast.makeText(activity, R.string.wxchat_toast_started, Toast.LENGTH_SHORT).show()
-        AsrProcessingService.startWxChat(activity, items, appendTo, appendTitle)
+        if (!AsrProcessingService.startWxChat(activity, items, appendTo, appendTitle)) {
+            synchronized(deferredStarts) { deferredStarts.add(DeferredStart(items, appendTo, appendTitle)) }
+            Toast.makeText(activity, R.string.wxchat_bg_deferred, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** MainActivity 回前台：开跑后台时机没能启动的转存（与 drainPending 同节奏）。 */
+    fun drainDeferredStarts(activity: MainActivity) {
+        val first = synchronized(deferredStarts) { deferredStarts.removeFirstOrNull() } ?: return
+        if (!AsrProcessingService.startWxChat(activity.applicationContext, first.items,
+                first.appendTo, first.appendTitle)) {
+            synchronized(deferredStarts) { deferredStarts.addFirst(first) }
+        }
     }
 
     private fun queryShareRefs(context: Context): List<WxShareRef> {

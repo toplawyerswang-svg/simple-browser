@@ -61,6 +61,13 @@ object DouyinLink {
         return hybrid
     }
 
+    /**
+     * 从带时间戳的候选（url → 最近活跃 uptimeMillis）挑可转写直链，只认 windowMs 内
+     * 出现的新鲜签名：直链带时效签名，过期候选提交后服务端下载必失败，宁可当场重嗅探。
+     */
+    fun pickMediaUrlFresh(entries: List<Pair<String, Long>>, nowMs: Long, windowMs: Long): String? =
+        pickMediaUrl(entries.filter { nowMs - it.second <= windowMs }.map { it.first })
+
     /** 去重键：优先 aweme_id（同视频任何链接形态同一键），短链退化用链接本身哈希 */
     fun dedupKey(pageUrl: String): String {
         val id = awemeIdOf(pageUrl)

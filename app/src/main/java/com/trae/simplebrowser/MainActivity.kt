@@ -835,9 +835,11 @@ class MainActivity : AppCompatActivity() {
         AsrShareFlow.activityResumed = true
         AsrShareFlow.drainPending(this)
         WxChatShareFlow.drainPending(this)
+        WxChatShareFlow.drainDeferredStarts(this)
         DouyinFlow.refreshUiRef(this)
         DouyinFlow.drainPending(this)
-        DouyinFlow.resumePendingWatch(this)
+        DouyinFlow.resumePendingSniff(this)
+        DouyinFlow.drainDeferredSubmit(this)
         // 仅恢复当前标签的渲染与计时器；后台标签保持暂停
         currentWebView.onResume()
         currentWebView.resumeTimers()
@@ -862,7 +864,14 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 剪贴板通道：获得焦点时才可读（Android 10+ 限制），检测到新抖音链接浮条一键提取
+        if (hasFocus && !isFinishing) DouyinFlow.checkClipboard(this)
+    }
+
     override fun onDestroy() {
+        DouyinFlow.onHostDestroyed(this)
         tabWebViews.values.forEach { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.removeAllViews()
@@ -2208,15 +2217,15 @@ class MainActivity : AppCompatActivity() {
         menu.show()
     }
 
-    /** 菜单「提取视频文案」：当前页是抖音才可用；优先用嗅探池现成直链（页面播过即有），
-     *  没有才开解析页重新加载嗅探（F-53）。 */
+    /** 菜单「提取视频文案」：当前页是抖音才可用；优先用嗅探池现成直链（页面播过即有，
+     *  只认新鲜签名），没有则起隐身层后台重嗅探（F-53 全后台化）。 */
     private fun extractDouyinFromCurrentPage() {
         val url = currentWebView.url.orEmpty()
         if (!DouyinLink.isDouyinUrl(url)) {
             Toast.makeText(this, R.string.douyin_err_not_douyin_page, Toast.LENGTH_SHORT).show()
             return
         }
-        val candidates = synchronized(sniffPool) { sniffPool.keys.toList() }
+        val candidates = synchronized(sniffPool) { sniffPool.entries.map { it.key to it.value } }
         DouyinFlow.offerFromMenu(this, url, candidates)
     }
 
@@ -2227,19 +2236,6 @@ class MainActivity : AppCompatActivity() {
     /** DouyinFlow 取当前页 URL（观察待办匹配用）。 */
     internal fun currentDouyinPageUrl(): String? =
         runCatching { currentWebView.url }.getOrNull()
-
-    /** DouyinFlow 页面观察：读嗅探池候选（douyinvod 直链筛选在其内部做）。 */
-    internal fun douyinSniffCandidates(): List<String> =
-        synchronized(sniffPool) { sniffPool.keys.toList() }
-
-    /** DouyinFlow：注入 JS 播放当前页视频——自动播放触发媒体请求进嗅探池。 */
-    internal fun playCurrentPageVideo() {
-        runCatching {
-            currentWebView.evaluateJavascript(
-                "(function(){var v=document.querySelector('video');if(v){v.play();return 'ok'}return 'novideo'})()"
-            ) { }
-        }
-    }
 
     /** DouyinFlow「仅打开链接」入口：正常加载分享链接。 */
     internal fun openSharedLink(url: String) = loadUrl(url)

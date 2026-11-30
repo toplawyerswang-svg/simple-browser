@@ -85,4 +85,26 @@ class DouyinLinkTest {
         assertEquals("抖音视频", DouyinLink.cleanTitle("douyin.com"))
         assertEquals(80, DouyinLink.cleanTitle("长".repeat(200)).length)
     }
+    @Test
+    fun pick_fresh_only_accepts_candidates_within_window() {
+        val audio = "https://v26-web.douyinvod.com/x/media-audio/?a=1"
+        val video = "https://v26-web.douyinvod.com/x/media-video-avc1/?a=1"
+        val now = 1000_000L
+        val window = 90_000L
+        // 新鲜音频直接选中
+        assertEquals(audio, DouyinLink.pickMediaUrlFresh(
+            listOf(audio to now), now, window))
+        // 过期签名一律不选（提交后服务端下载必失败）
+        assertNull(DouyinLink.pickMediaUrlFresh(
+            listOf(audio to now - window - 1), now, window))
+        // 过期音频 + 新鲜混合流 → 选新鲜混合流，宁缺毋滥
+        val hybrid = "https://v26-web.douyinvod.com/x/video/tos/cn/abc/?a=1"
+        assertEquals(hybrid, DouyinLink.pickMediaUrlFresh(
+            listOf(audio to now - window - 1, hybrid to now - 10), now, window))
+        // 新鲜视频轨（无音轨）+ 过期音频 → 过期音频被滤掉后只剩视频轨 → 拒选
+        assertNull(DouyinLink.pickMediaUrlFresh(
+            listOf(audio to now - window - 1, video to now), now, window))
+        // 空候选
+        assertNull(DouyinLink.pickMediaUrlFresh(emptyList(), now, window))
+    }
 }

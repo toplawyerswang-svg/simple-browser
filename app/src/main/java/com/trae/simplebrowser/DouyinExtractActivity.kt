@@ -25,11 +25,20 @@ class DouyinExtractActivity : AppCompatActivity() {
 
     private lateinit var input: EditText
     private lateinit var btnExtract: Button
+    private lateinit var btnClipboard: Button
     private lateinit var listView: ListView
     private lateinit var emptyView: TextView
     private val tasks = ArrayList<DouyinTask>()
     private val rowLabels = ArrayList<String>()
     private lateinit var adapter: android.widget.BaseAdapter
+    /** 提取在后台跑，列表每 5 秒自动刷新跟踪任务出现/进度；页面停下即停刷新。 */
+    private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            refreshList()
+            refreshHandler.postDelayed(this, 5000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,7 +60,19 @@ class DouyinExtractActivity : AppCompatActivity() {
             }
         }
         listView.adapter = adapter
-        btnExtract.setOnClickListener { onExtractClicked() }
+        btnExtract.setOnClickListener { onExtractClicked(input.text.toString()) }
+        btnClipboard = findViewById(R.id.douyin_btn_clipboard)
+        btnClipboard.setOnClickListener {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val text = runCatching {
+                cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+            }.getOrNull().orEmpty()
+            if (text.isBlank()) {
+                Toast.makeText(this, R.string.douyin_clip_empty, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            onExtractClicked(text)
+        }
         listView.setOnItemClickListener { _, _, which, _ ->
             if (which in tasks.indices) openTask(tasks[which])
         }
@@ -60,17 +81,30 @@ class DouyinExtractActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshList()
+        refreshHandler.removeCallbacks(refreshTask)
+        refreshHandler.postDelayed(refreshTask, 5000)
     }
 
-    private fun onExtractClicked() {
-        val text = input.text.toString().trim()
-        if (text.isEmpty()) {
+    override fun onPause() {
+        refreshHandler.removeCallbacks(refreshTask)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        DouyinFlow.onHostDestroyed(this)  // 隐身嗅探层挂在本页 decorView 上，随宿主销毁
+        super.onDestroy()
+    }
+
+    /** 提交提取：识别链接后原地后台提取（不跳浏览器、不外放），列表会自动刷新出任务。 */
+    private fun onExtractClicked(text: String) {
+        val content = text.trim()
+        if (content.isEmpty()) {
             Toast.makeText(this, R.string.douyin_err_no_link, Toast.LENGTH_SHORT).show()
             return
         }
         AsrAuth.ensureVerified(this) {
-            if (DouyinFlow.offerFromExtractPage(this, text)) {
-                Toast.makeText(this, R.string.douyin_state_resolving, Toast.LENGTH_SHORT).show()
+            if (DouyinFlow.offerFromExtractPage(this, content)) {
+                Toast.makeText(this, R.string.douyin_bg_toast, Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, R.string.douyin_err_no_link, Toast.LENGTH_SHORT).show()
             }
