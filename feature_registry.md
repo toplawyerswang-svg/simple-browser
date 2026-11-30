@@ -720,3 +720,4 @@
 | 发布纪律 | v1.26.6/80 已被 F-54 批次占用（soft 条目2 latest=80/1.26.6, sha 8cb7aa02），本批**必须以 81/1.26.7 发布**（已构建 6354488 字节 sha fe751758…）；未发布 |
 | 全链闭环（18:04） | 真机 SEND→弹窗→隐身层→playwm 解析→douyinvod 提交→FGS→服务端转写 **15 段 1627 字 SUCCEEDED**→客户端轮询→**通知「文案提取完成」送达**，全程零崩溃零导航零外放；任务 7a901567（回归任务 861e1c17 首跑因 Toast 线程崩溃丢客户端轮询，已修） |
 | 深因补充 | 隐身层里播放器走**渐进式 playwm**（非主 WebView 的 DASH fetch），媒体流请求不过 shouldInterceptRequest——故抓不到 douyinvod；playwm 兜底=读 currentSrc+App 侧 302 解析（水印在画面不影响音频）；Toast 无 Looper 线程 NPE 炸进程复盘在案；同坑待查：AsrShareFlow/WxChatShareFlow 失败 Toast 亦在服务线程（潜在，另批） |
+| 发布（v1.26.7/81） | **已发布 soft.orientlaw.cn 条目2**（2026-11-30 18:10 用户指示发布）：文件 `69cf02e2-772a-49bd-9b5a-d66de50bb87d.apk`，6357596 字节，sha256 `20ffc0b3…`；公网 latest=**81/1.26.7**，令牌下载 200 字节与 sha256 双验一致；回滚 SQL `/root/shareware-rollback-20261130-v1.26.7.sql`（旧包 80/1.26.6 `5e476da0-….apk` 留盘）。提交 b18fe03 推 origin+private 双远端。验收机已装 1.26.7 同体，用户可 APP「版本更新」自助升级 |
