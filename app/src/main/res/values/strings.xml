@@ -556,6 +556,8 @@
     <string name="douyin_toast_submitted">已提交，正在提取文案</string>
     <string name="douyin_toast_dup_reuse">这条视频之前提取过，直接打开结果</string>
     <string name="douyin_pill_submitting">抖音文案：提交中…</string>
+    <string name="douyin_pill_resolving">抖音文案：解析视频中…</string>
+    <string name="douyin_pill_resolving_secs">抖音文案：解析视频中（%1$d 秒）…</string>
     <string name="douyin_pill_downloading">下载视频 %1$d%%</string>
     <string name="douyin_notif_title">抖音文案提取</string>
     <string name="douyin_notif_done">文案提取完成，点开查看</string>
@@ -563,7 +565,9 @@
     <string name="douyin_state_resolving">正在解析抖音视频…</string>
     <string name="douyin_state_hint">加载视频后自动提取，请保持页面打开</string>
     <string name="douyin_state_loading_hint">正在加载视频页…</string>
+    <string name="douyin_state_progress">正在加载视频页（%1$d%%）…</string>
     <string name="douyin_state_playing_hint">视频加载中，通常几秒内完成解析</string>
+    <string name="douyin_err_load_fail">页面加载失败：%1$s。可稍后重试，或复制链接到「视频文案提取」页再试</string>
     <string name="douyin_state_picked">已解析到视频，开始提取文案</string>
     <string name="douyin_state_submitting_hint">提交服务端转写中，完成后自动打开结果</string>
     <string name="douyin_state_failed">解析失败</string>

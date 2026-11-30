@@ -24,6 +24,7 @@ object DouyinFlow {
     private const val TAG = "LiteBrowser"
     private const val POLL_INTERVAL_MS = 5000L
     private const val POLL_MAX_MS = 2 * 60 * 60 * 1000L  // 服务端含长视频下载+转写，轮询上限2小时
+    private const val WATCH_TIMEOUT_SEC = 45             // 页面嗅探观察上限（秒）
     private const val NOTIF_CHANNEL_RESULT = "asr_result"
     private const val NOTIF_ID_RESULT = 2004
 
@@ -35,6 +36,9 @@ object DouyinFlow {
 
     /** 页面不在前台期间完成的结果，回前台时统一展示。 */
     private val pendingResults = ArrayDeque<Success>()
+
+    /** 页面观察待办：链接先交给 MainActivity 打开，回前台时接管嗅探观察（独立页入口用）。 */
+    private var pendingWatchUrl: String? = null
 
     internal fun refreshUiRef(activity: MainActivity) {
         uiRef = WeakReference(activity)
@@ -55,7 +59,7 @@ object DouyinFlow {
                 }
                 .setNeutralButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.douyin_offer_extract) { _, _ ->
-                    startResolve(activity, link)
+                    openAndWatch(activity, link)
                 }
                 .show()
         }
@@ -63,33 +67,85 @@ object DouyinFlow {
     }
 
     /** 网页菜单入口：当前页是抖音时优先用嗅探池现成直链（页面播过即有），秒级提交；
-     *  没有现成直链再开解析页重新加载嗅探。 */
+     *  没有现成直链则注入 JS 播放视频触发媒体请求，再挂在嗅探池上等。 */
     fun offerFromMenu(activity: MainActivity, pageUrl: String, sniffed: List<String>) {
         refreshUiRef(activity)
         AsrAuth.ensureVerified(activity) {
             val picked = DouyinLink.pickMediaUrl(sniffed)
             if (picked != null) {
-                submit(activity, picked, pageUrl, pageDouyinTitle(activity, pageUrl))
+                submit(activity, picked, pageUrl, DouyinLink.cleanTitle(activity.currentDouyinPageTitle()))
             } else {
-                startResolve(activity, pageUrl)
+                activity.playCurrentPageVideo()
+                armPageWatch(activity, pageUrl)
             }
         }
     }
-
-    private fun pageDouyinTitle(activity: MainActivity, pageUrl: String): String =
-        DouyinLink.cleanTitle(activity.currentDouyinPageTitle())
 
     /** 独立提取页入口：粘贴的分享文本/链接。 */
     fun offerFromExtractPage(activity: android.app.Activity, input: String): Boolean {
         val link = DouyinLink.extractShareUrl(input)?.takeIf { DouyinLink.isDouyinUrl(it) }
         if (link == null) return false
-        startResolve(activity, link)
+        pendingWatchUrl = link
+        // 链接交给 MainActivity 打开（主 WebView 渲染抖音页最稳），回前台时接管嗅探观察
+        activity.startActivity(
+            Intent(activity, MainActivity::class.java)
+                .setAction(Intent.ACTION_VIEW)
+                .setData(android.net.Uri.parse(link)))
         return true
     }
 
-    private fun startResolve(activity: android.app.Activity, link: String) {
-        activity.startActivity(
-            Intent(activity, DouyinResolveActivity::class.java).putExtra("url", link))
+    /** MainActivity 回前台时调用：独立页留下的待观察链接，当前页已是抖音则开始观察。 */
+    fun resumePendingWatch(activity: MainActivity) {
+        val link = pendingWatchUrl ?: return
+        val cur = activity.currentDouyinPageUrl()
+        if (!cur.isNullOrEmpty() && DouyinLink.isDouyinUrl(cur)) {
+            pendingWatchUrl = null
+            armPageWatch(activity, cur)
+        }
+    }
+
+    /** 打开链接并启动嗅探观察：主 WebView 渲染抖音页（渲染/播放能力与日常浏览完全一致），
+     *  视频播放发出的媒体请求由嗅探池捕获，音频轨出现即提交转写。
+     *  （旧方案解析页独立 WebView 在真机上白屏挂起，已废弃——主 WebView 实测渲染正常） */
+    private fun openAndWatch(activity: MainActivity, link: String) {
+        activity.openSharedLink(link)
+        armPageWatch(activity, link)
+    }
+
+    private val watchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var watchToken: String? = null
+
+    /** 嗅探观察循环：每秒查嗅探池，音频轨直链出现即提交；45 秒未出现按失败收口。
+     *  第 2 秒注入 JS 播放页面视频——share 页有播放封面不自动播，播放才会发媒体请求。 */
+    private fun armPageWatch(activity: MainActivity, link: String) {
+        refreshUiRef(activity)
+        watchToken = link
+        report(activity, activity.getString(R.string.douyin_pill_resolving))
+        var ticks = 0
+        fun tick() {
+            val act = uiRef.get()
+            if (act == null || act.isFinishing || watchToken != link) return  // 页面离开/新任务
+            ticks++
+            val picked = DouyinLink.pickMediaUrl(act.douyinSniffCandidates())
+            if (picked != null) {
+                watchToken = null
+                hidePill(act)
+                submit(act, picked, link, DouyinLink.cleanTitle(act.currentDouyinPageTitle()))
+                return
+            }
+            if (ticks == 2) act.playCurrentPageVideo()
+            if (ticks >= WATCH_TIMEOUT_SEC) {
+                watchToken = null
+                hidePill(act)
+                Toast.makeText(act, R.string.douyin_err_timeout, Toast.LENGTH_LONG).show()
+                return
+            }
+            if (ticks % 5 == 0) {
+                report(act, act.getString(R.string.douyin_pill_resolving_secs, ticks))
+            }
+            watchHandler.postDelayed(::tick, 1000)
+        }
+        watchHandler.postDelayed(::tick, 1500)
     }
 
     /** 解析页嗅探到直链后调用：提交任务并启动前台服务轮询（解析页属前台动作链，

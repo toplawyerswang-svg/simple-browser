@@ -64,6 +64,22 @@ class DouyinResolveActivity : AppCompatActivity() {
             loadsImagesAutomatically = true
             useWideViewPort = true
             loadWithOverviewMode = true
+            databaseEnabled = true
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            // 与主 WebView 同 UA：干净 Chrome 移动 UA。默认 WebView UA 带 "; wv)" 标记，
+            // 抖音 share 页识别后直接空响应（真机对照实测：主 UA 正常渲染、默认 UA 全白）
+            userAgentString = MainActivity.MOBILE_USER_AGENT
+        }
+        runCatching {
+            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        }
+        webView.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (!submitted && newProgress < 100) {
+                    stateHint.text = getString(R.string.douyin_state_progress, newProgress)
+                }
+            }
         }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -84,7 +100,25 @@ class DouyinResolveActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 pageTitle = view.title
-                stateHint.text = getString(R.string.douyin_state_playing_hint)
+                if (!submitted) {
+                    stateHint.text = getString(R.string.douyin_state_playing_hint)
+                }
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest,
+                                         error: android.webkit.WebResourceError) {
+                if (request.isForMainFrame && !submitted) {
+                    fail(getString(R.string.douyin_err_load_fail,
+                        error.description?.toString() ?: "未知错误"))
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest,
+                                             errorResponse: WebResourceResponse) {
+                if (request.isForMainFrame && !submitted) {
+                    fail(getString(R.string.douyin_err_load_fail,
+                        "HTTP ${errorResponse.statusCode}"))
+                }
             }
         }
         stateHint.text = getString(R.string.douyin_state_loading_hint)

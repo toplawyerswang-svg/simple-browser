@@ -836,6 +836,7 @@ class MainActivity : AppCompatActivity() {
         WxChatShareFlow.drainPending(this)
         DouyinFlow.refreshUiRef(this)
         DouyinFlow.drainPending(this)
+        DouyinFlow.resumePendingWatch(this)
         // 仅恢复当前标签的渲染与计时器；后台标签保持暂停
         currentWebView.onResume()
         currentWebView.resumeTimers()
@@ -2214,6 +2215,23 @@ class MainActivity : AppCompatActivity() {
     internal fun currentDouyinPageTitle(): String? =
         runCatching { currentWebView.title }.getOrNull()
 
+    /** DouyinFlow 取当前页 URL（观察待办匹配用）。 */
+    internal fun currentDouyinPageUrl(): String? =
+        runCatching { currentWebView.url }.getOrNull()
+
+    /** DouyinFlow 页面观察：读嗅探池候选（douyinvod 直链筛选在其内部做）。 */
+    internal fun douyinSniffCandidates(): List<String> =
+        synchronized(sniffPool) { sniffPool.keys.toList() }
+
+    /** DouyinFlow：注入 JS 播放当前页视频——自动播放触发媒体请求进嗅探池。 */
+    internal fun playCurrentPageVideo() {
+        runCatching {
+            currentWebView.evaluateJavascript(
+                "(function(){var v=document.querySelector('video');if(v){v.play();return 'ok'}return 'novideo'})()"
+            ) { }
+        }
+    }
+
     /** DouyinFlow「仅打开链接」入口：正常加载分享链接。 */
     internal fun openSharedLink(url: String) = loadUrl(url)
 
@@ -3495,8 +3513,9 @@ class MainActivity : AppCompatActivity() {
         return (dp * resources.displayMetrics.density).toInt().coerceAtLeast(1)
     }
 
-    private companion object {
+    internal companion object {
         const val DEFAULT_HOME_URL = "https://www.jiandaoyun.com/"
+        /** 干净 Chrome 移动 UA：解析页等 WebView 复用（默认 WebView UA 带 "; wv)" 标记会被抖音拒绝渲染） */
         const val MOBILE_USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.144 Mobile Safari/537.36"
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         /** intent extra：目标身份序号（int，1 起始）。桌面"身份快捷方式"携带 */
