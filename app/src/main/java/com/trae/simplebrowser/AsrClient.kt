@@ -119,6 +119,14 @@ object AsrClient {
         return JSONObject(body).getString("task_id")
     }
 
+    /** 抖音视频转写任务（F-53）：提交 WebView 嗅探到的 douyinvod 直链，服务端下载+转写。
+     *  返回 task_id；displayName 为页面标题。 */
+    fun createDouyinTask(context: Context, mediaUrl: String, displayName: String): String {
+        val payload = JSONObject().put("url", mediaUrl).put("display_name", displayName)
+        val j = postJson(context, "$BASE_URL/douyin", token(context), payload)
+        return j.getString("task_id")
+    }
+
     /** 查询任务状态与结果。 */
     fun getTask(context: Context, taskId: String): JSONObject {
         val conn = connection(context, "$BASE_URL/task/$taskId")

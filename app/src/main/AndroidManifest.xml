@@ -129,10 +129,26 @@
                 <data android:mimeType="application/x-tar" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
+            <!-- 接收文本分享（F-53）：抖音 APP 分享视频链接进轻舟提取文案；其他文本仍正常处理 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
+
+        <activity
+            android:name=".DouyinResolveActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize" />
+
+        <activity
+            android:name=".DouyinExtractActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize" />
 
     </application>
 </manifest>

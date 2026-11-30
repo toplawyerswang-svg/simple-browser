@@ -66,6 +66,8 @@ class AsrResultActivity : AppCompatActivity() {
     private var player: MediaPlayer? = null
     private var playingKey = -1L
     private var playingView: View? = null
+    private var source = ""
+    private var restoredScroll = false
     private val speakerColors = intArrayOf(0xFF1565C0.toInt(), 0xFFC62828.toInt(), 0xFF2E7D32.toInt(), 0xFF6A1B9A.toInt())
 
     // 关键词搜索：命中（段索引+区间）高亮 + 上一处/下一处跳转，与分享网页行为一致
@@ -93,6 +95,7 @@ class AsrResultActivity : AppCompatActivity() {
         hasTimestamps = intent.getBooleanExtra("opt_timestamps", true)
         hasDiarize = intent.getBooleanExtra("opt_diarize", true)
         taskId = intent.getStringExtra("task_id")
+        source = intent.getStringExtra("source").orEmpty()
         originalSegments = parseSegments(result.optJSONArray("segments"))
         mandarinSegments = result.optJSONArray("mandarin_segments")?.let { parseSegments(it) }
         showMandarin = mandarinSegments != null
@@ -121,6 +124,19 @@ class AsrResultActivity : AppCompatActivity() {
         findViewById<Button>(R.id.asr_btn_move_folder).setOnClickListener { moveToFolder() }
         findViewById<Button>(R.id.asr_btn_share).setOnClickListener { copyOrShare(share = true) }
         findViewById<Button>(R.id.asr_btn_share_link).setOnClickListener { shareLink() }
+        // 字号调节（F-53）：A- / A+ 即点即生效，偏好持久化
+        findViewById<TextView>(R.id.asr_btn_font_minus).setOnClickListener {
+            val next = AppPrefs.getAsrResultTextSize(this) - 1
+            AppPrefs.setAsrResultTextSize(this, next)
+            applyTextSize()
+            Toast.makeText(this, getString(R.string.asr_font_toast, next), Toast.LENGTH_SHORT).show()
+        }
+        findViewById<TextView>(R.id.asr_btn_font_plus).setOnClickListener {
+            val next = AppPrefs.getAsrResultTextSize(this) + 1
+            AppPrefs.setAsrResultTextSize(this, next)
+            applyTextSize()
+            Toast.makeText(this, getString(R.string.asr_font_toast, next), Toast.LENGTH_SHORT).show()
+        }
 
         val searchInput = findViewById<EditText>(R.id.asr_search_input)
         searchInput.addTextChangedListener(object : TextWatcher {
@@ -239,6 +255,11 @@ class AsrResultActivity : AppCompatActivity() {
         val mm = totalSec / 60
         val ss = totalSec % 60
         val parts = mutableListOf(if (mm > 0) String.format(Locale.CHINA, "时长 %d分%02d秒", mm, ss) else "时长 ${totalSec}秒")
+        if (source == "douyin") {
+            parts.add(getString(R.string.asr_meta_source_douyin))
+            val chars = activeSegments().sumOf { it.text.length }
+            if (chars > 0) parts.add(getString(R.string.asr_meta_chars, chars))
+        }
         if (hasDiarize) parts.add("区分说话人")
         if (hasTimestamps) parts.add("含起止时间")
         if (mandarinSegments != null) parts.add("方言已译普通话")
@@ -292,13 +313,18 @@ class AsrResultActivity : AppCompatActivity() {
             }
             val txt = TextView(this).apply {
                 text = seg.text
-                textSize = 15f
+                textSize = AppPrefs.getAsrResultTextSize(this@AsrResultActivity).toFloat()
                 setTextColor(0xFF212121.toInt())
                 setLineSpacing(2 * density, 1f)
                 setTextIsSelectable(true)
                 if (taskId != null && seg.endMs > seg.beginMs) {
                     // 与分享页一致的点段回听
                     setOnClickListener { toggleSegmentPlay(seg, this) }
+                }
+                // 长按段落：复制本段/从这里复制到末尾（F-53 长文案效率）
+                setOnLongClickListener { v ->
+                    showSegmentCopyMenu(activeSegments().indexOf(seg), v)
+                    true
                 }
             }
             block.addView(txt)
@@ -316,6 +342,58 @@ class AsrResultActivity : AppCompatActivity() {
         }
         // 恢复当前关键词的高亮（切原文/译文后内容重建；不重置命中位置）
         applySearch(jumpToFirst = false)
+        // 阅读进度记忆（F-53）：首帧渲染后回到上次读到的位置
+        if (!restoredScroll) {
+            restoredScroll = true
+            val tid = taskId
+            if (tid != null) {
+                val saved = AppPrefs.getAsrResultScroll(this, tid)
+                if (saved > 0) {
+                    val scroll = findViewById<ScrollView>(R.id.page_result)
+                    scroll.post {
+                        scroll.scrollTo(0, saved)
+                        Toast.makeText(this@AsrResultActivity,
+                            R.string.asr_scroll_restored, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 字号即时生效（A-/A+ 后重刷段落字号；标签/时间戳保持小字）。 */
+    private fun applyTextSize() {
+        val size = AppPrefs.getAsrResultTextSize(this).toFloat()
+        for (tv in segTexts) tv.textSize = size
+    }
+
+    /** 段落长按菜单：复制本段 / 复制从该段到末尾。 */
+    private fun showSegmentCopyMenu(segIdx: Int, anchor: View) {
+        val segs = activeSegments()
+        if (segIdx !in segs.indices) return
+        val items = arrayOf(
+            getString(R.string.asr_copy_this_seg),
+            getString(R.string.asr_copy_to_end))
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.asr_copy_seg_title))
+            .setItems(items) { _, which ->
+                val text = if (which == 0) segs[segIdx].text
+                else segs.drop(segIdx).joinToString("\n") { it.text }
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("seg", text))
+                Toast.makeText(this, R.string.asr_copied, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    override fun onPause() {
+        // 阅读进度落盘（F-53）：按任务记忆滚动位置
+        val tid = taskId
+        if (tid != null) {
+            val scroll = findViewById<ScrollView>(R.id.page_result)
+            AppPrefs.setAsrResultScroll(this, tid, scroll.scrollY)
+        }
+        super.onPause()
     }
 
     // ---------- 关键词搜索 ----------

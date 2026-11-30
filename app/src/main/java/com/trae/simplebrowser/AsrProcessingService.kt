@@ -17,7 +17,12 @@ class AsrProcessingService : Service() {
         val uris = intent?.getStringArrayListExtra(EXTRA_URIS).orEmpty()
         val mimes = intent?.getStringArrayListExtra(EXTRA_MIMES).orEmpty()
         val isWxChat = intent?.getBooleanExtra(EXTRA_WXCHAT, false) == true
-        if (uris.isEmpty() || (!isWxChat && intent?.getStringExtra(EXTRA_OPTS).isNullOrEmpty())) {
+        val isDouyin = intent?.getBooleanExtra(EXTRA_DOUYIN, false) == true
+        if (uris.isEmpty() && !isDouyin) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!isDouyin && intent?.getStringExtra(EXTRA_OPTS).isNullOrEmpty()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -26,13 +31,19 @@ class AsrProcessingService : Service() {
         val optsJson = intent?.getStringExtra(EXTRA_OPTS)
         val appendTo = intent?.getStringExtra(EXTRA_WXCHAT_APPEND)
         val appendTitle = intent?.getStringExtra(EXTRA_WXCHAT_APPEND_TITLE)
+        val dyMedia = intent?.getStringExtra(EXTRA_DOUYIN_MEDIA).orEmpty()
+        val dyPageUrl = intent?.getStringExtra(EXTRA_DOUYIN_PAGEURL).orEmpty()
+        val dyTitle = intent?.getStringExtra(EXTRA_DOUYIN_TITLE).orEmpty()
+        val dyDedup = intent?.getStringExtra(EXTRA_DOUYIN_DEDUP).orEmpty()
         Thread {
             try {
-                if (isWxChat) {
-                    WxChatShareFlow.runBatch(this, items, appendTo, appendTitle)
-                } else {
-                    val opts = AsrClient.Options.fromJson(optsJson ?: "{}")
-                    AsrShareFlow.runBatch(this, items, opts)
+                when {
+                    isDouyin -> DouyinFlow.runPolling(this, dyMedia, dyPageUrl, dyTitle, dyDedup)
+                    isWxChat -> WxChatShareFlow.runBatch(this, items, appendTo, appendTitle)
+                    else -> {
+                        val opts = AsrClient.Options.fromJson(optsJson ?: "{}")
+                        AsrShareFlow.runBatch(this, items, opts)
+                    }
                 }
             } finally {
                 AsrShareFlow.stopForeground(this)
@@ -49,6 +60,11 @@ class AsrProcessingService : Service() {
         private const val EXTRA_WXCHAT = "wxchat"
         private const val EXTRA_WXCHAT_APPEND = "wxchat_append"
         private const val EXTRA_WXCHAT_APPEND_TITLE = "wxchat_append_title"
+        private const val EXTRA_DOUYIN = "douyin"
+        private const val EXTRA_DOUYIN_MEDIA = "douyin_media"
+        private const val EXTRA_DOUYIN_PAGEURL = "douyin_pageurl"
+        private const val EXTRA_DOUYIN_TITLE = "douyin_title"
+        private const val EXTRA_DOUYIN_DEDUP = "douyin_dedup"
 
         /** 从处理选项页启动（用户点了「开始处理」，属前台启动，不受后台启动限制）。 */
         fun start(context: Context, items: List<AsrShareFlow.MediaItem>, opts: AsrClient.Options) {
@@ -71,6 +87,18 @@ class AsrProcessingService : Service() {
                 it.putExtra(EXTRA_WXCHAT_APPEND, appendTo)
                 it.putExtra(EXTRA_WXCHAT_APPEND_TITLE, appendTitle ?: "")
             }
+            context.startForegroundService(it)
+        }
+
+        /** 抖音文案提取（F-53）：解析页嗅探到直链后启动，服务端下载+转写期间轮询。 */
+        fun startDouyin(context: Context, mediaUrl: String, pageUrl: String,
+                        displayTitle: String, dedupKey: String) {
+            val it = Intent(context, AsrProcessingService::class.java)
+                .putExtra(EXTRA_DOUYIN, true)
+                .putExtra(EXTRA_DOUYIN_MEDIA, mediaUrl)
+                .putExtra(EXTRA_DOUYIN_PAGEURL, pageUrl)
+                .putExtra(EXTRA_DOUYIN_TITLE, displayTitle)
+                .putExtra(EXTRA_DOUYIN_DEDUP, dedupKey)
             context.startForegroundService(it)
         }
     }

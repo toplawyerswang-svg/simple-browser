@@ -28,6 +28,29 @@ object AppPrefs {
     private const val KEY_LOGIN_HINT_DISABLED_HOSTS = "login_hint_disabled_hosts"
     private const val KEY_SHARE_VALIDITY_HOURS = "share_validity_hours"
     private const val KEY_SHARE_MAX_OPENS = "share_max_opens"
+    private const val KEY_ASR_RESULT_TEXT_SIZE = "asr_result_text_size"
+    private const val KEY_ASR_RESULT_SCROLL = "asr_result_scroll_"
+
+    /** 转写结果页正文字号（sp，13~24）：阅读体验偏好，跨会话保留（F-53）。 */
+    fun getAsrResultTextSize(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_ASR_RESULT_TEXT_SIZE, 15)
+
+    fun setAsrResultTextSize(context: Context, sizeSp: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_ASR_RESULT_TEXT_SIZE, sizeSp.coerceIn(13, 24)).apply()
+    }
+
+    /** 转写结果页阅读进度（滚动位置，按任务记忆）：重开结果页回到上次读到的位置（F-53）。 */
+    fun getAsrResultScroll(context: Context, taskId: String): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_ASR_RESULT_SCROLL + taskId, -1)
+
+    fun setAsrResultScroll(context: Context, taskId: String, scrollY: Int) {
+        if (taskId.isEmpty()) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_ASR_RESULT_SCROLL + taskId, scrollY).apply()
+    }
 
     /** 已创建的身份数量（含身份1）；默认 1，即升级用户保持原单身份行为 */
     fun getIdentityCount(context: Context): Int {

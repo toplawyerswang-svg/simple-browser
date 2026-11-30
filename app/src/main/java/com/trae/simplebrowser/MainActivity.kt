@@ -50,6 +50,7 @@ import java.io.File
 import com.trae.simplebrowser.core.AdBlockEngine
 import com.trae.simplebrowser.core.DownloadFilename
 import com.trae.simplebrowser.core.DownloadKind
+import com.trae.simplebrowser.core.DouyinLink
 import com.trae.simplebrowser.core.DownloadPayload
 import com.trae.simplebrowser.core.DownloadRecord
 import com.trae.simplebrowser.core.DownloadStatus
@@ -659,12 +660,21 @@ class MainActivity : AppCompatActivity() {
         handleIncomingShare(intent)
     }
 
-    /** 接收外部分享（SEND / SEND_MULTIPLE）：微信聊天记录 zip 优先转存；
-     *  其余逐项识别音视频进入转写流程，无匹配类型仅提示已收到 */
+    /** 接收外部分享（SEND / SEND_MULTIPLE）：文本分享的抖音链接进文案提取（F-53）；
+     *  微信聊天记录 zip 优先转存；其余逐项识别音视频进入转写流程，无匹配类型仅提示已收到 */
     private fun handleIncomingShare(intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val mime = intent.type.orEmpty()
+        // 文本分享：抖音链接给 DouyinFlow（命中才拦截），其余文本维持「仅提示」原行为
+        if (action == Intent.ACTION_SEND && mime == "text/plain" &&
+            !intent.hasExtra(Intent.EXTRA_STREAM)) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            Log.i(logTag, "收到文本分享: len=${text.length}")
+            if (text.isNotBlank() && DouyinFlow.offer(this, text)) return
+            Toast.makeText(this, R.string.share_received_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
         Log.i(logTag, "收到分享: action=$action mime=$mime hasStream=${intent.hasExtra(Intent.EXTRA_STREAM)}")
         @Suppress("DEPRECATION")
         val streams: List<Uri> = when (action) {
@@ -824,6 +834,8 @@ class MainActivity : AppCompatActivity() {
         AsrShareFlow.activityResumed = true
         AsrShareFlow.drainPending(this)
         WxChatShareFlow.drainPending(this)
+        DouyinFlow.refreshUiRef(this)
+        DouyinFlow.drainPending(this)
         // 仅恢复当前标签的渲染与计时器；后台标签保持暂停
         currentWebView.onResume()
         currentWebView.resumeTimers()
@@ -2156,6 +2168,14 @@ class MainActivity : AppCompatActivity() {
                     showPageQrCode()
                     true
                 }
+                R.id.menu_douyin_extract -> {
+                    extractDouyinFromCurrentPage()
+                    true
+                }
+                R.id.menu_douyin_page -> {
+                    startActivity(Intent(this, DouyinExtractActivity::class.java))
+                    true
+                }
                 R.id.menu_open_bookmarks -> {
                     startActivity(Intent(this, BookmarksActivity::class.java))
                     true
@@ -2177,6 +2197,25 @@ class MainActivity : AppCompatActivity() {
         }
         menu.show()
     }
+
+    /** 菜单「提取视频文案」：当前页是抖音才可用；优先用嗅探池现成直链（页面播过即有），
+     *  没有才开解析页重新加载嗅探（F-53）。 */
+    private fun extractDouyinFromCurrentPage() {
+        val url = currentWebView.url.orEmpty()
+        if (!DouyinLink.isDouyinUrl(url)) {
+            Toast.makeText(this, R.string.douyin_err_not_douyin_page, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val candidates = synchronized(sniffPool) { sniffPool.keys.toList() }
+        DouyinFlow.offerFromMenu(this, url, candidates)
+    }
+
+    /** DouyinFlow 取当前页标题（解析到的标题用作任务名）。 */
+    internal fun currentDouyinPageTitle(): String? =
+        runCatching { currentWebView.title }.getOrNull()
+
+    /** DouyinFlow「仅打开链接」入口：正常加载分享链接。 */
+    internal fun openSharedLink(url: String) = loadUrl(url)
 
     private fun copyCurrentUrl() {
         val url = currentWebView.url.orEmpty()

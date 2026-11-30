@@ -674,3 +674,17 @@
 | 单测/构建 | 纯 UI 几何改动，无新纯逻辑；JUnitCore 直跑全量 **OK (236 tests)**；`assembleRelease` **v1.26.2/76**（6299238 字节，sha256 `e3795684…`），`aapt dump badging` = versionCode 76 / versionName 1.26.2 |
 | 验证    | **已发布 soft.orientlaw.cn 条目 id=2**（2026-11-29 用户指示发布）：文件 `ac0331ca-7d9d-4742-84ae-7e7311cf5950.apk`，6299238 字节，sha256 `e3795684…`；`/api/software/2/latest`=76/1.26.2，页面 200，口令 12368 解锁→令牌下载 200、字节与 sha256 与本地一致；回滚 SQL `/root/shareware-rollback-20261129-v1.26.2.sql`，旧包 v1.26.1 `69e5c43c-….apk` 留盘。用户将从手机 APP「版本更新」升级到 1.26.2 后自查搜索滚动 |
 | 未验证 | 真机滚动实测（截至发布设备未接入）：键盘开着拖动搜索结果列表能滚到底、取消按钮不被键盘盖住、键盘收起后列表恢复静态高度；顺带观察全列表滚动不回退 |
+
+### F-53 抖音视频文案提取：三入口融入轻舟 + 长视频支持 + 结果页阅读体验
+
+| 项目    | 内容 |
+| ----- | ----- |
+| 需求    | 2026-11-30 用户拍板：把旧项目 apk_wenantiqu（独立文案提取 APP）的能力重做融入轻舟——①支持长视频（不限时长尽技术所能）；②展示细节优化（授权自行设计）；③三入口全要：抖音 APP 分享进轻舟 / 抖音网页播放页菜单按钮 / 独立「视频文案提取」页；④结果进轻舟资料夹体系 |
+| 行为假设探针 | 2026-11-30 ECS 实弹五连探（`.work/douyin_probe*.py` 留档）：①iesdouyin share 页**纯 SSR 壳**（`video_layout: None`），旧项目 7 月的正则解析通道**已死**；②iteminfo API 返回空体（下线）；③v.douyin.com 短链 302 正常（可取 aweme_id）；④douyinvod.com CDN 直链 ECS 下载 **HTTP 206 + Accept-Ranges + HEAD 可得全长**，7.5~20MB/s；⑤抖音网页版是 **DASH 分轨流**：音频轨 `media-audio` 独立 URL（17MB/11.7min），视频轨 `media-video` 纯画面无音轨（提交必败）。→ 架构定稿：**解析在 APP 端 WebView 嗅探（真浏览器路径、抗风控演进），服务端只收 douyinvod 直链** |
+| 服务端（已部署） | `server/asrsvc/app.py`：新端点 `POST /api/asr/douyin`（X-LZ-Token；域白名单 douyinvod.com + SSRF 防护；task JSON 新增 `source/source_url/download_progress`）；worker 抖音分支流式下载（Range 断点续传×3、每5%进度落盘、2GB 帽、下载并发信号量2）；**长视频自适应**：`poll_asr` 轮询上限 `max(2h, 探测时长×3+30min)`（原硬编码 2h）、ffmpeg 抽轨 timeout 按文件大小放大（原 3600s 固定）、FunASR 通道 timeout 按时长放大；`/api/asr/tasks` 带 `source`。**实弹验收**：17MB 音频轨直链全链 30s SUCCEEDED（703s 视频→4132 字）；100MB 视频轨下载进度 0→69→100 正常（且实证 DASH 视频轨无音轨→APP 端必须选音频轨）；测试任务与探针残留已清（删除接口+rm，`data/` 残留 0）；部署备份 `/opt/asrsvc/app.py.bak-douyin-20261130`（commit 6426a17） |
+| APP 三入口 | ①分享：Manifest 加 `text/plain` SEND filter；`handleIncomingShare` 读 EXTRA_TEXT → `DouyinFlow.offer`（提取抖音链接→令牌核验→弹「提取文案/仅打开链接」）；②网页菜单：`menu_more.xml` 加「提取视频文案」（当前页抖音域名才生效，优先用 `sniffPool` 现成直链秒提交）与「视频文案提取」（独立页）；③独立页 `DouyinExtractActivity`：粘贴分享文本→解析页，下方最近抖音任务列表（服务端 source 过滤） |
+| 解析页 | `DouyinResolveActivity`：内嵌 WebView 渲染抖音页面（自动播放触发媒体请求），`shouldInterceptRequest` 观察 `douyinvod` 直链，`core/DouyinLink.pickMediaUrl` 选链（**音频轨优先、混合流次之、media-video 拒选**）；60s 超时给重试与替代路径提示；拿到直链→`AsrProcessingService.startDouyin`（dataSync 前台服务，切后台不断）→ `DouyinFlow.runPolling` 轮询（5s/2h 上限，下载百分比透传悬浮条+通知）；结果落盘 `asr_result_{tid}.json` 复用 `AsrResultActivity`；完成页不在前台排队回前台展示（同 AsrShareFlow 节奏）；去重键 `DouyinLink.dedupKey`（**aweme_id 优先**，直链签名每次不同不能作键）复用 AsrDupStore——同视频重复分享直接复用不二次计费 |
+| 展示优化 | `AsrResultActivity`：①meta 行加「抖音」来源+字数（source extra）；②段落长按菜单「复制本段/复制从这里到末尾」；③A-/A+ 字号调节（13~24sp 持久化 `asr_result_text_size`）；④阅读进度记忆（按 task_id 存滚动位置，重开回上次位置+提示）；⑤AI 摘要/资料夹归夹/提取码分享/点段回听全量复用现成 |
+| 单测/构建 | 新增 `DouyinLinkTest` **9 例**（分享文本提链、域名门（含 evil.com 反例）、音频轨优先、media-video 拒选、混合流兜底、aweme_id 去重键跨形态同键、短链退化稳定、标题清洗去尾缀/纯链接判定/限长）；JUnitCore 直跑全量 **OK (245 tests)**（基线 236+9）；`assembleRelease` **v1.26.3/77**（6340508 字节，`app-release.apk`） |
+| 验证    | 服务端：探针+实弹全过（见上），`grep api/asr/douyin` 确认路由在位。APP：编译过、单测 245 全绿；**真机三入口未实测（adb 无设备在线）** |
+| 未验证  | 手机接入后整链手顺：①抖音 APP→分享视频→轻舟→弹「提取文案」→解析页几秒内提交→悬浮条进度→结果页文案正确可复制、归夹可用；②轻舟内打开 douyin.com 视频页播放→菜单「提取视频文案」→秒级提交（嗅探池直链）；③菜单「视频文案提取」独立页粘贴分享文案→提取→列表显示进行中→完成；④同视频重复提取走去重直接开结果；⑤A-/A+ 生效且重开保留；阅读位置记忆重开恢复；⑥长视频（≥30min）真实一条端到端（服务端自适应超时已实弹验证短链路，长音频转写能力生产日用已验证）；⑦深色模式解析页/独立页配色；⑧`adb logcat -b crash` 无本应用记录。**未发布** soft.orientlaw.cn，攒批等用户指示 |

@@ -27,6 +27,12 @@
         android:id="@+id/menu_qr_page"
         android:title="@string/menu_qr_page" />
     <item
+        android:id="@+id/menu_douyin_extract"
+        android:title="@string/menu_douyin_extract" />
+    <item
+        android:id="@+id/menu_douyin_page"
+        android:title="@string/menu_douyin_page" />
+    <item
         android:id="@+id/menu_open_bookmarks"
         android:title="@string/menu_open_bookmarks" />
     <item
