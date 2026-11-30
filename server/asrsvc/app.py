@@ -30,6 +30,7 @@ import time
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlparse
 
 import numpy as np
 import requests
@@ -83,6 +84,10 @@ VP_MAX_EMBEDDINGS = 5        # 每人滚动保留的声纹样本数
 SAMPLE_RATE = 16000
 FUNASR_URL = CFG.get("funasr_url", "").rstrip("/")  # SER8 本地FunASR服务；空=不分流
 FUNASR_THRESHOLD_SEC = float(CFG.get("asr_local_threshold_sec", 10800))  # 单文件超此时长走本地引擎（默认3小时）
+# 抖音视频转写（F-53）：链接解析在轻舟 APP 端 WebView 嗅探完成，服务端只收 douyinvod.com 直链
+DOUYIN_DL_DOMAIN = "douyinvod.com"
+DOUYIN_MAX_MB = 2048                      # 直链下载单文件上限，防磁盘被打爆
+_douyin_dl_sem = threading.Semaphore(2)   # 全局直链下载并发上限
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_AUDIO_MB * 1024 * 1024
@@ -366,7 +371,10 @@ def submit_asr(oss_url, diarize):
 
 
 def poll_asr(dash_tid, st):
-    deadline = time.time() + 7200
+    # 长视频自适应轮询上限：按已探测时长放大（最短2h），避免超长音频被误判超时（F-53）
+    dur = st.get("audio_seconds")
+    wait_cap = max(7200, int(dur * 3 + 1800)) if dur else 7200
+    deadline = time.time() + wait_cap
     while time.time() < deadline:
         r = requests.get(MAAS + "/api/v1/tasks/" + dash_tid, headers=api_headers(), timeout=30)
         out = (r.json().get("output") or {})
@@ -381,7 +389,7 @@ def poll_asr(dash_tid, st):
             raise RuntimeError("ASR失败: %s %s" % (out.get("code"), out.get("message")))
         save_task(st)
         time.sleep(5)
-    raise RuntimeError("ASR轮询超时(2h)")
+    raise RuntimeError("ASR轮询超时(%d小时)" % max(2, wait_cap // 3600))
 
 
 def build_segments(tj, with_speaker):
@@ -768,6 +776,70 @@ def generate_summary_todos(st):
         _gen_inflight.discard(tid)
 
 
+def _is_douyin_dl_url(url):
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == DOUYIN_DL_DOMAIN or host.endswith("." + DOUYIN_DL_DOMAIN)
+
+
+def douyin_download(st, dest):
+    """按 APP 端嗅探的 douyinvod 直链流式下载（Range 断点续传 + 每5%进度上报）。"""
+    url = st.get("source_url") or ""
+    if not url.startswith("https://") or not _is_douyin_dl_url(url):
+        raise RuntimeError("非抖音直链: " + url[:120])
+    st["status"] = "RUNNING"
+    st["stage"] = "下载视频"
+    st["download_progress"] = 0
+    save_task(st)
+    part = DATA / (st["task_id"] + ".upload.part")
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                             "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+               "Referer": "https://www.douyin.com/"}
+    max_bytes = DOUYIN_MAX_MB * 1048576
+    with _douyin_dl_sem:
+        last_err = None
+        for attempt in range(3):
+            try:
+                h = requests.head(url, headers=headers, timeout=20, allow_redirects=True)
+                total = int(h.headers.get("Content-Length") or 0)
+                if total > max_bytes:
+                    raise RuntimeError("文件过大(%dMB>%dMB上限)" % (total // 1048576, DOUYIN_MAX_MB))
+                hh = dict(headers)
+                have = part.stat().st_size if part.exists() else 0
+                if have:
+                    hh["Range"] = "bytes=%d-" % have
+                r = requests.get(url, headers=hh, timeout=(20, 60), stream=True)
+                if r.status_code not in (200, 206):
+                    raise RuntimeError("HTTP %s" % r.status_code)
+                if r.status_code == 200:
+                    have = 0  # 服务端不支持续传，整段重来
+                mode = "ab" if (r.status_code == 206 and have) else "wb"
+                last_pct = -1
+                with open(part, mode) as f:
+                    for chunk in r.iter_content(1 << 20):
+                        f.write(chunk)
+                        have += len(chunk)
+                        if have > max_bytes:
+                            raise RuntimeError("文件超过%dMB上限" % DOUYIN_MAX_MB)
+                        if total:
+                            pct = int(have * 100 / total)
+                            if pct >= last_pct + 5:   # 每5%落盘一次进度
+                                last_pct = pct
+                                st["download_progress"] = min(pct, 99)
+                                save_task(st)
+                os.replace(part, dest)
+                st["size"] = dest.stat().st_size
+                st.pop("download_progress", None)
+                save_task(st)
+                return
+            except Exception as e:
+                last_err = e
+                time.sleep(3 * (attempt + 1))
+        raise RuntimeError("抖音直链下载失败: " + str(last_err)[:200])
+
+
 def probe_audio_seconds(path):
     """ffprobe 取媒体时长（秒），失败抛异常。"""
     r = subprocess.run(
@@ -779,13 +851,13 @@ def probe_audio_seconds(path):
     return float(r.stdout.decode().strip())
 
 
-def funasr_transcribe(audio_path, with_spk):
+def funasr_transcribe(audio_path, with_spk, timeout_sec=14400):
     """调 SER8 本地 FunASR 服务，返回与百炼通道同构的 result 字典。"""
     with open(audio_path, "rb") as f:
         r = requests.post(FUNASR_URL + "/transcribe",
                           files={"file": (audio_path.name, f)},
                           data={"diarize": "1" if with_spk else "0"},
-                          timeout=14400)  # 超长音频转换+识别可达小时级
+                          timeout=timeout_sec)  # 超长音频转换+识别可达小时级
     r.raise_for_status()
     j = r.json()
     segments = j.get("segments") or []
@@ -803,18 +875,22 @@ def worker(tid):
     st = load_task(tid)
     audio = DATA / (tid + ".audio")
     try:
-        # 视频任务：先异步抽取音轨（失败即 FAILED）
         upload_raw = DATA / (tid + ".upload")
+        # 抖音任务（F-53）：先按 APP 嗅探的直链流式下载，产物同 .upload 接现有抽轨管线
+        if st.get("source") == "douyin" and not upload_raw.exists():
+            douyin_download(st, upload_raw)
+        # 视频任务：先异步抽取音轨（失败即 FAILED）
         if upload_raw.exists():
             st["status"] = "RUNNING"
             st["stage"] = "视频音轨提取"
             save_task(st)
             try:
+                _to = max(3600, int(upload_raw.stat().st_size / 1048576 * 20))  # 长视频自适应
                 rr = subprocess.run(
                     ["ffmpeg", "-y", "-loglevel", "error", "-i", str(upload_raw),
                      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "64k",
                      "-f", "ipod", str(audio)],
-                    capture_output=True, timeout=3600)
+                    capture_output=True, timeout=_to)
             except subprocess.TimeoutExpired:
                 raise RuntimeError("视频音轨提取超时")
             if rr.returncode != 0 or not audio.exists() or audio.stat().st_size == 0:
@@ -827,6 +903,8 @@ def worker(tid):
             # 长音频分流：单文件超过阈值走 SER8 本地FunASR（零成本），失败自动回落百炼qwen
             try:
                 _sec = probe_audio_seconds(audio)
+                st["audio_seconds"] = _sec  # 供 poll_asr 自适应轮询上限（F-53）
+                save_task(st)
             except Exception as e:
                 print("ffprobe duration failed:", e, flush=True)
                 _sec = None
@@ -835,7 +913,8 @@ def worker(tid):
                 st["stage"] = "超长音频转本地FunASR"
                 save_task(st)
                 try:
-                    result = funasr_transcribe(audio, with_spk)
+                    result = funasr_transcribe(audio, with_spk,
+                                               timeout_sec=max(14400, int(_sec * 2)))
                     st["engine"] = "funasr-local"
                 except Exception as e:
                     print("funasr-local failed, fallback to qwen:", repr(e), flush=True)
@@ -896,6 +975,10 @@ def worker(tid):
                 (DATA / (tid + ".upload")).unlink(missing_ok=True)
             except OSError:
                 pass
+            try:
+                (DATA / (tid + ".upload.part")).unlink(missing_ok=True)  # 抖音下载半截文件（F-53）
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------- API
@@ -941,6 +1024,36 @@ def create_task():
                       "timestamps": bool(opts.get("timestamps", True)),
                       "diarize": bool(opts.get("diarize", True)),
                       "dialect2mandarin": bool(opts.get("dialect2mandarin", False))},
+          "created_at": time.time()}
+    save_task(st)
+    threading.Thread(target=worker, args=(tid,), daemon=True).start()
+    return jsonify(task_id=tid, status="PENDING")
+
+
+@app.post("/api/asr/douyin")
+def create_douyin_task():
+    """抖音视频转写（F-53）：轻舟 APP 端 WebView 嗅探直链后提交，服务端流式下载+转写。
+
+    body JSON: {url: douyinvod.com 直链, display_name?: 标题, diarize?: bool}
+    链接解析不在服务端做（2026-11 探针实证：share 页纯 SSR 壳，正则通道已死）。
+    """
+    user = authenticate()
+    if user is None:
+        return jsonify(error="unauthorized"), 401
+    body = request.get_json(silent=True) or {}
+    url = (body.get("url") or "").strip()
+    if not url.startswith("https://") or not _is_douyin_dl_url(url):
+        return jsonify(error="仅接受 douyinvod.com 视频直链"), 400
+    display_name = (body.get("display_name") or "").strip()[:200] or "抖音视频"
+    tid = str(uuid.uuid4())
+    st = {"task_id": tid, "status": "PENDING", "stage": "排队下载",
+          "filename": "douyin.mp4", "display_name": display_name,
+          "owner": user, "is_video": True,
+          "source": "douyin", "source_url": url,
+          "audio_mime": "audio/mp4", "size": 0,
+          "options": {"transcribe": True, "timestamps": True,
+                      "diarize": bool(body.get("diarize", False)),
+                      "dialect2mandarin": False},
           "created_at": time.time()}
     save_task(st)
     threading.Thread(target=worker, args=(tid,), daemon=True).start()
@@ -1013,6 +1126,7 @@ def list_tasks():
             "duration_ms": r.get("duration_ms"),
             "has_summary": bool(r.get("summary")),
             "is_video": bool(st.get("is_video")),
+            "source": st.get("source", ""),
             "share_count": share_counts.get(st.get("task_id"), 0),
         })
     items.sort(key=lambda x: x.get("created_at") or 0, reverse=True)
