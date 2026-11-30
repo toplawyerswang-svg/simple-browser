@@ -2980,6 +2980,48 @@ def folder_add_items_batch(fid):
                    moved_from_others=moved_cnt, item_count=len(items))
 
 
+def _folder_latest_share(fid, user):
+    """该资料夹当前可用的聚合分享（未过期且未用完打开次数），没有则 None。"""
+    best = None
+    for p in DATA.glob("*.share.json"):
+        try:
+            sh = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if sh.get("type") != "folder" or str(sh.get("folder_id")) != str(fid):
+            continue
+        if sh.get("owner") != user:
+            continue
+        if time.time() > sh.get("expires_at", 0):
+            continue
+        max_opens = int(sh.get("max_opens") or 0)
+        if max_opens and int(sh.get("opens") or 0) >= max_opens:
+            continue
+        if best is None or (sh.get("created_at") or 0) > (best.get("created_at") or 0):
+            best = sh
+    return best
+
+
+@app.get("/api/asr/folders/<fid>/share")
+def folder_share_info(fid):
+    """查询文件夹当前可用的聚合分享：聊天记录分享页「进入/分享资料夹」复用同一链接，避免每次新建。"""
+    user = authenticate()
+    if user is None:
+        return jsonify(error="unauthorized"), 401
+    fd = _folder_owned(fid, user)
+    if fd is None:
+        return jsonify(error="not found"), 404
+    sh = _folder_latest_share(fid, user)
+    if sh is None:
+        return jsonify(exists=False)
+    return jsonify(exists=True, share_id=sh["share_id"], pwd=sh["pwd"],
+                   url="%s/%s?pwd=%s" % (SHARE_BASE, sh["share_id"], sh["pwd"]),
+                   validity_hours=sh.get("validity_hours"),
+                   max_opens=int(sh.get("max_opens") or 0),
+                   opens=int(sh.get("opens") or 0),
+                   expires_at=sh.get("expires_at"))
+
+
 @app.post("/api/asr/folders/<fid>/share")
 def folder_create_share(fid):
     """为文件夹生成聚合分享：一个链接一张提取码，接收方目录浏览、逐条查看。"""
@@ -3327,6 +3369,14 @@ h1{font-size:19px;color:#111;margin-bottom:6px;word-break:break-all}
 #fnew button:disabled{opacity:.5}
 .dlgfoot{padding:8px 16px 14px;text-align:right}
 .dlgfoot button{font-size:13px;color:#888;background:none;border:none;cursor:pointer;padding:6px 10px}
+#lzfsmask{position:fixed;left:0;top:0;width:100%;height:100%;background:rgba(0,0,0,.45);z-index:98;display:flex;align-items:center;justify-content:center}
+#lzfsdlg{background:#fff;border-radius:10px;width:88%;max-width:360px;overflow:hidden;padding-bottom:2px}
+#lzfsdlg h3{font-size:15px;color:#111;padding:14px 16px 8px}
+#lzfsname{font-size:13px;color:#333;font-weight:600;padding:0 16px 8px;word-break:break-all}
+#lzfslink{margin:0 16px;border:1px solid #e0e0e0;background:#f7f7f7;border-radius:6px;padding:8px 10px;font-size:12px;color:#333;word-break:break-all;user-select:all}
+#lzfsmeta{font-size:12px;color:#888;padding:8px 16px 0}
+#lzfsnote{font-size:11px;color:#aaa;padding:6px 16px 0;line-height:1.5}
+#lzfsdlg .dlgfoot button.lzprimary{color:#fff;background:#07c160;border-radius:6px;padding:7px 14px}
 """
 
 CHAT_RENDER_JS = r"""
@@ -3483,9 +3533,86 @@ function moveTo(fid,fname,tk){
       closeFolderPicker();
       if(j.error){toast(j.error);return;}
       toast(j.added===false?(j.message||"已在该资料夹中"):"已移入「"+fname+"」");
+      lzRefreshFolder();
     }).catch(function(){toast("移入失败");});
 }
 function closeFolderPicker(){var m=document.getElementById("fmask");if(m&&m.parentNode)m.parentNode.removeChild(m);}
+// ---- 进入/分享资料夹：条目已归入某资料夹且页面拿到 owner 令牌（轻舟注入）后才显示 ----
+var LZFOLDER=null;
+function lzFolderOf(tk){
+  return fetch("/api/asr/folders",{headers:{"X-LZ-Token":tk}}).then(function(r){return r.json();}).then(function(j){
+    if(!j||j.error)return null;
+    var fs=j.folders||[];
+    for(var i=0;i<fs.length;i++){
+      var its=fs[i].items||[];
+      for(var k=0;k<its.length;k++){
+        if(its[k]&&its[k].kind==="wxchat"&&String(its[k].ref)===SID)return fs[i];
+      }
+    }
+    return null;
+  }).catch(function(){return null;});
+}
+function lzRefreshFolder(){
+  var tk=lzToken();if(!tk)return;
+  lzFolderOf(tk).then(function(f){
+    LZFOLDER=f||null;
+    if(!LZFOLDER)return;
+    var a=document.getElementById("lzEnterFolderBtn");if(a)a.style.display="";
+    var b=document.getElementById("lzShareFolderBtn");if(b)b.style.display="";
+  });
+}
+(function(){
+  var n=0;
+  (function waitToken(){
+    if(lzToken()){lzRefreshFolder();return;}
+    if(++n<240)setTimeout(waitToken,250);
+  })();
+})();
+function lzGetFolderShare(create){
+  var tk=lzToken();
+  if(!tk||!LZFOLDER)return Promise.reject(new Error("请在轻舟浏览器中打开后使用"));
+  var base="/api/asr/folders/"+encodeURIComponent(LZFOLDER.folder_id)+"/share";
+  return fetch(base,{headers:{"X-LZ-Token":tk}}).then(function(r){return r.json();}).then(function(j){
+    if(j.error)throw new Error(j.error==="unauthorized"?"令牌已失效，请到设置页重新核验":j.error);
+    if(j.exists)return j;
+    if(!create)return null;
+    return fetch(base,{method:"POST",headers:{"X-LZ-Token":tk}}).then(function(r){return r.json();}).then(function(k){
+      if(k.error)throw new Error(k.error);
+      return k;
+    });
+  });
+}
+function enterFolder(){
+  lzGetFolderShare(true).then(function(s){
+    if(s&&s.url){toast("正在打开资料夹…");location.href=s.url;}
+  }).catch(function(e){toast(e&&e.message?e.message:"获取资料夹失败");});
+}
+function lzFmtTs(ts){
+  var d=new Date(Number(ts||0)*1000);
+  function p(n){return (n<10?"0":"")+n;}
+  return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes());
+}
+function shareFolder(){
+  lzGetFolderShare(true).then(function(s){if(s)lzShowShareSheet(s);})
+    .catch(function(e){toast(e&&e.message?e.message:"获取资料夹失败");});
+}
+function lzShowShareSheet(s){
+  lzCloseShareSheet();
+  var mask=document.createElement("div");mask.id="lzfsmask";
+  var mo=Number(s.max_opens||0);
+  var meta="有效期至 "+lzFmtTs(s.expires_at)+" · "+(mo?("可打开 "+mo+" 次"):"打开次数不限");
+  mask.innerHTML='<div id="lzfsdlg"><h3>分享资料夹</h3>'
+    +'<div id="lzfsname">'+esc(LZFOLDER?LZFOLDER.name:"资料夹")+'</div>'
+    +'<div id="lzfslink">'+esc(s.url||"")+'</div>'
+    +'<div id="lzfsmeta">'+esc(meta)+'</div>'
+    +'<div id="lzfsnote">沿用该资料夹已有的可用分享链接；没有可用的才新建。对方打开后可看整夹目录。</div>'
+    +'<div class="dlgfoot"><button id="lzfsclose">关闭</button><button id="lzfscopy" class="lzprimary">复制链接</button></div></div>';
+  document.body.appendChild(mask);
+  mask.addEventListener("click",function(e){if(e.target===mask)lzCloseShareSheet();});
+  document.getElementById("lzfsclose").onclick=lzCloseShareSheet;
+  document.getElementById("lzfscopy").onclick=function(){copyText(s.url,function(){toast("链接已复制");});};
+}
+function lzCloseShareSheet(){var m=document.getElementById("lzfsmask");if(m&&m.parentNode)m.parentNode.removeChild(m);}
 """
 
 
@@ -3541,6 +3668,8 @@ def wxchat_share_page(sh, sid):
             '<button onclick="copyAll()">复制全文</button>'
             '<a href="/s/%s/chat.json?pwd=%s">Agent 数据（JSON）</a>'
             '<button id="lzMoveBtn" onclick="moveToFolder()" style="display:none">移入资料夹</button>'
+            '<button id="lzEnterFolderBtn" onclick="enterFolder()" style="display:none">进入资料夹</button>'
+            '<button id="lzShareFolderBtn" onclick="shareFolder()" style="display:none">分享资料夹</button>'
             '</div>%s'
             '<div class="chat" id="chat"></div>%s'
             '<div id="toast"></div>'

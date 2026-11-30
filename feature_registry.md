@@ -693,3 +693,15 @@
 | 发布78 | **真机修复版已发布**（2026-11-30）：文件 `fdce0351-86ab-4863-97f7-46cbb9fb96d4.apk`，6344232 字节，sha256 `e19d2f0c…`；latest=**78/1.26.4**，口令解锁→令牌下载字节一致；回滚 SQL `/root/shareware-rollback-20261130-v1.26.4.sql`，旧包 v1.26.3 留盘。提交 8dbaf61 |
 | 事故（78回归） | 2026-11-30 10:09 用户报「微信转发聊天记录给轻舟→莫名退出」。crash 栈实锤：`ForegroundServiceDidNotStartInTimeException`——批次2改写 AsrProcessingService 门禁时弄丢 `!isWxChat` 豁免，微信转存请求被 stopSelf 且从未 startForeground → 系统 FGS 5 秒超时杀进程（用户看到的"退出"）。为何漏测：该服务是三类消费者公共入口（转写/微信转存/抖音），改动只回归了新消费者（抖音），JVM 单测覆盖不到 Android 组件行为。拦截措施：门禁抽纯函数 `core/AsrServiceGate.allow` + `AsrServiceGateTest` 5 例（三消费者放行/两类拒绝全场景），**v1.26.5/79 修复发布**（sha `50e383f8…`，latest=79/1.26.5 验收一致；回滚 SQL `/root/shareware-rollback-20261130-v1.26.5.sql`）。教训入册：**改公共入口必须回归全部消费者** |
 | 未验证  | 手机接入后整链手顺：①抖音 APP→分享视频→轻舟→弹「提取文案」→解析页几秒内提交→悬浮条进度→结果页文案正确可复制、归夹可用；②轻舟内打开 douyin.com 视频页播放→菜单「提取视频文案」→秒级提交（嗅探池直链）；③菜单「视频文案提取」独立页粘贴分享文案→提取→列表显示进行中→完成；④同视频重复提取走去重直接开结果；⑤A-/A+ 生效且重开保留；阅读位置记忆重开恢复；⑥长视频（≥30min）真实一条端到端（服务端自适应超时已实弹验证短链路，长音频转写能力生产日用已验证）；⑦深色模式解析页/独立页配色；⑧`adb logcat -b crash` 无本应用记录。**未发布** soft.orientlaw.cn，攒批等用户指示 |
+
+### F-54 聊天记录分享页顶部新增「进入资料夹 / 分享资料夹」
+
+| 项目    | 内容 |
+| ----- | ----- |
+| 需求    | 2026-11-30 用户附图提出：聊天记录分享页顶部只有「复制全文 / Agent 数据（JSON）/ 移入资料夹」，再加两个按钮——进入资料夹、分享资料夹 |
+| 口径    | ①两个按钮只在**本条分享已归入某资料夹**且页面拿到 owner 令牌（轻舟注入）时显示；外部浏览器/AI 访客看不到也无法调用；②「进入资料夹」跳该资料夹的聚合分享目录页（没有可用分享时按默认 24 小时/5 次当场新建）；③「分享资料夹」弹层展示资料夹名、链接、有效期、可打开次数，点「复制链接」复制；④两条路径**优先复用该夹现有可用分享**（未过期、未用完次数、owner 本人），避免每次点出新链接；⑤移入资料夹成功后按钮立即刷新出来 |
+| 服务端 | 新增 `GET /api/asr/folders/<fid>/share`（X-LZ-Token + 归属校验）：返回最新可用 folder share（share_id/pwd/url/validity_hours/max_opens/opens/expires_at）或 `exists:false`；`_folder_latest_share` 负责过滤过期/次数用尽/他人 owner。既有 POST 创建接口不改，APP 侧无感知 |
+| 页面 | `wxchat_share_page` 按钮行新增两个默认 `display:none` 按钮（`lzEnterFolderBtn` / `lzShareFolderBtn`）；`CHAT_RENDER_JS` 新增令牌轮询（250ms×240=60s，等 onPageFinished 注入）、`lzFolderOf`（按 folders 明细 kind=wxchat&ref=SID 定位所在夹）、`lzRefreshFolder`（移入成功后刷新）、`lzGetFolderShare`、`enterFolder`、`shareFolder` + `lzShowShareSheet`；弹层样式并入 `CHAT_PAGE_CSS`。页面自行揭示按钮，**无需升级 APP**（沿用 v1.16.5 起的 `window.__lzAsrToken` 注入口径） |
+| 验证    | ①新增 `server/asrsvc/test_folder_share_reuse.py` 沙箱回归 10 项全过（无令牌 401 / 非本人夹 404 / 无分享 exists=false / 新建后复用同 share_id+url / 过期跳过 / 次数用尽跳过 / 他人 owner 不复用 / 页面两个按钮与实现函数在位 / 提取码错误不泄露 / 既有移入按钮保留）；②`CHAT_RENDER_JS` 真源提取 `node --check` 过 + 桩环境 **22 例全过**（无令牌隐藏且零请求、令牌延迟注入揭示、不在夹隐藏、复用不新建、无分享新建、新建携带令牌、弹层链接/有效期/次数、复制进剪贴板+toast、令牌失效与服务端错误提示、移入后即时刷新、未解析到夹的兜底提示）；③既有 `test_wxchat_append.py` 回归全过；④浏览器实测（本地沙箱 asrsvc，手机尺寸 412×915）：顶部 5 按钮两行换行正常；真实点按「分享资料夹」→弹层（链接、有效期至 2026-12-01 10:59、可打开 5 次）；点「复制链接」→toast「链接已复制」；点「关闭」→弹层消失；点「进入资料夹」→跳转 `/s/06e0c2d208` 资料夹目录页并列出该聊天条目；再回分享页点分享，链接复用同一 `06e0c2d208` |
+| 测试残留 | 本地沙箱临时目录（`%TEMP%/folder_btn_demo_*`）已删、demo 服务已停；真实数据未触碰；`.work/run_folder_buttons_demo.py`、`.work/test_wxchat_folder_buttons_js.js` 留作复跑 |
+| 未部署 | asrsvc 本轮未部署（只改源码 + 分支提交）；部署后真机核对：轻舟打开自己的微信转存分享页→顶部出现「进入/分享资料夹」→点分享复制链接粘到微信；点进入看到整夹目录，条目可继续点开 |
