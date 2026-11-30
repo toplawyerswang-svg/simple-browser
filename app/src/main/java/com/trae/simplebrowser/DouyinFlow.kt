@@ -50,6 +50,12 @@ object DouyinFlow {
     private const val CLICK_PLAY_JS =
         "(function(){var es=document.querySelectorAll('[class*=\"play\"]'),n=0;" +
         "for(var i=0;i<es.length;i++){try{es[i].click()}catch(e){}n++}return n})()"
+    /** 兜底2：douyin 播放器可能拒绝静音加载——25 秒仍无媒体请求时解除静音播放
+     *  （抓到直链即销毁，外放最多几秒，换全后台提取成立） */
+    private const val UNMUTE_PLAY_JS =
+        "(function(){var vs=document.querySelectorAll('video'),n=0;" +
+        "for(var i=0;i<vs.length;i++){var v=vs[i];try{v.muted=false;v.volume=0.01}catch(e){}" +
+        "try{if(v.paused)v.play()}catch(e){}n++}return n})()"
 
     private class Success(val resultFile: File, val displayName: String, val taskId: String,
                           val options: JSONObject?)
@@ -78,6 +84,10 @@ object DouyinFlow {
         var ticks = 0
         var pageTitle: String? = null
         var done = false
+        var pageLoadedOnce = false
+        var playwmResolving = false
+        var requestCount = 0
+        var samples = ArrayList<String>()
     }
 
     private val sniffHandler = Handler(Looper.getMainLooper())
@@ -117,19 +127,65 @@ object DouyinFlow {
         }
         val sniffed = LinkedHashSet<String>()
         val session = SniffSession(activity, pageUrl, webview, sniffed)
+        webview.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (newProgress in intArrayOf(10, 30, 50, 70, 90, 100)) {
+                    Log.i(TAG, "sniff progress=$newProgress")
+                }
+            }
+        }
         webview.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                // 抖音页加载后会自动发起 snssdk1128:// 等拉起APP的深链导航：不拦的话
+                // 主帧 ERR_UNKNOWN_URL_SCHEME，整个文档被 chrome-error:// 替换，播放器
+                // 直接消失（隐身层 4 连超时与旧解析页白屏的同一根因）。外跳一律拦下，
+                // 页面留在原地继续嗅探。
+                val scheme = request.url.scheme?.lowercase()
+                if (scheme != "http" && scheme != "https") {
+                    Log.i(TAG, "sniff block scheme=${scheme ?: "?"} ${request.url.toString().take(80)}")
+                    return true
+                }
+                // z.douyin.com 是「拉起APP」http 中转页：分享页加载完几秒后会自己跳过去，
+                // 把播放器顶掉。对嗅探毫无用处，拦下。
+                if (session.pageLoadedOnce && request.url.host?.lowercase()?.endsWith("z.douyin.com") == true) {
+                    Log.i(TAG, "sniff block z.douyin ${request.url.toString().take(80)}")
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                Log.i(TAG, "sniff pageStarted: ${url?.take(110)}")
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView, request: WebResourceRequest
             ): WebResourceResponse? {
                 val u = request.url.toString()
+                synchronized(session) {
+                    session.requestCount++
+                    if (session.samples.size < 20 && !DouyinLink.isDouyinMediaUrl(u)) {
+                        session.samples.add(u.take(110))
+                    }
+                }
                 if (DouyinLink.isDouyinMediaUrl(u)) {
+                    Log.i(TAG, "sniff media hit: ${u.take(110)}")
                     synchronized(sniffed) { sniffed.add(u) }
                 }
                 return null  // 只观察不拦截
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                Log.i(TAG, "sniff pageFinished: ${url.take(110)} title=${view.title?.take(40)}")
                 session.pageTitle = view.title
+                session.pageLoadedOnce = true
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest,
+                                         error: android.webkit.WebResourceError) {
+                if (request.isForMainFrame) {
+                    Log.i(TAG, "sniff mainErr: ${error.description}")
+                }
             }
         }
         val decor = activity.window.decorView as? ViewGroup
@@ -147,6 +203,46 @@ object DouyinFlow {
         sniffHandler.postDelayed({ sniffTick(session) }, 1500)
     }
 
+    /** playwm 播放地址 → 手动跟随 302 到 douyinvod 直链（只读响应头不下载内容）。
+     *  Head 被拒时降级 Range GET。失败返回 null（下轮 tick 重试）。 */
+    private fun resolvePlayRedirect(url: String): String? {
+        var cur = url
+        try {
+            repeat(4) {
+                var code = 0
+                var loc: String? = null
+                for (method in listOf("HEAD", "GET")) {
+                    val conn = java.net.URL(cur).openConnection() as java.net.HttpURLConnection
+                    try {
+                        conn.instanceFollowRedirects = false
+                        conn.requestMethod = method
+                        conn.connectTimeout = 8000
+                        conn.readTimeout = 8000
+                        conn.setRequestProperty("User-Agent", MainActivity.MOBILE_USER_AGENT)
+                        if (method == "GET") conn.setRequestProperty("Range", "bytes=0-1")
+                        code = conn.responseCode
+                        loc = conn.getHeaderField("Location")
+                    } finally {
+                        conn.disconnect()
+                    }
+                    if (code in 300..399) break
+                }
+                if (code in 300..399 && !loc.isNullOrBlank()) {
+                    val next = if (loc.startsWith("http")) loc else return null
+                    if (DouyinLink.isDouyinMediaUrl(next)) return next
+                    cur = next
+                } else {
+                    Log.i(TAG, "resolvePlay code=$code no-loc")
+                    return null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "resolvePlay fail: ${e.message}")
+            return null
+        }
+        return null
+    }
+
     /** 嗅探观察循环：每秒查本地候选集；第 2/12 秒注入静音自动播放，第 6/12 秒点播放按钮兜底。 */
     private fun sniffTick(session: SniffSession) {
         if (session.done || sniff !== session) return
@@ -162,11 +258,78 @@ object DouyinFlow {
             submit(session.host.applicationContext, picked, session.pageUrl, title)
             return
         }
+        // 兜底：此 WebView 上媒体流请求不走 shouldInterceptRequest（实测视频正常播放但
+        // 嗅探层抓不到 douyinvod）——直接读 video 元素 currentSrc（playwm 播放地址），
+        // App 侧解析 302 得到 douyinvod 直链再提交（水印烧在画面上，不影响音频转写）。
+        if (session.ticks >= 8 && session.ticks % 4 == 0 && !session.playwmResolving) {
+            session.playwmResolving = true
+            session.host.runOnUiThread {
+                if (sniff !== session || session.done) return@runOnUiThread
+                runCatching {
+                    session.webview.evaluateJavascript(
+                        "(function(){var v=document.querySelector('video');return v?(v.currentSrc||v.src||''):''})()"
+                    ) { r ->
+                        val src = r?.trim()?.removeSurrounding("\"") ?: ""
+                        if (src.contains("/aweme/v1/play")) {
+                            Thread {
+                                val resolved = resolvePlayRedirect(src)
+                                // 全部收口回主线程：teardown/submit 里的 Toast 在无 Looper
+                                // 线程上会炸掉整个进程（17:59 事故实证）
+                                sniffHandler.post {
+                                    if (sniff !== session || session.done) return@post
+                                    if (resolved != null) {
+                                        Log.i(TAG, "sniff playwm resolved: ${resolved.take(90)}")
+                                        session.done = true
+                                        teardownSniff(session)
+                                        AppPrefs.clearDouyinPendingSniff(session.host.applicationContext)
+                                        val title = DouyinLink.cleanTitle(session.pageTitle ?: session.pageUrl)
+                                        submit(session.host.applicationContext, resolved, session.pageUrl, title)
+                                    } else {
+                                        Log.i(TAG, "sniff playwm resolve miss")
+                                        session.playwmResolving = false
+                                    }
+                                }
+                            }.start()
+                        } else {
+                            session.playwmResolving = false
+                        }
+                    }
+                } ?: run { session.playwmResolving = false }
+            }
+        }
         val ctx = session.host.applicationContext
         if (session.ticks == 2 || session.ticks == 12) injectJs(session, MUTE_PLAY_JS)
         if (session.ticks == 6 || session.ticks == 12) injectJs(session, CLICK_PLAY_JS)
+        if (session.ticks == 25) injectJs(session, UNMUTE_PLAY_JS)
+        if (session.ticks == 30 || session.ticks == 45) {
+            session.host.runOnUiThread {
+                if (sniff !== session || session.done) return@runOnUiThread
+                runCatching {
+                    session.webview.evaluateJavascript(
+                        "(function(){var v=document.querySelector('video');if(!v)return 'novideo';" +
+                        "var o={paused:v.paused,rs:v.readyState,ns:v.networkState,src:(v.currentSrc||v.src||'').slice(0,60)," +
+                        "err:v.error&&v.error.code,vis:document.visibilityState,foc:document.hasFocus()," +
+                        "t:v.currentTime};var p=v.play&&v.play();if(p&&p.catch)p.catch(function(e){o.pe=(e&&e.name)||'?'});" +
+                        "return JSON.stringify(o)})()"
+                    ) { r -> Log.i(TAG, "sniff video${session.ticks}: $r") }
+                }
+            }
+        }
+        if (session.ticks == 20) {
+            session.host.runOnUiThread {
+                if (sniff !== session || session.done) return@runOnUiThread
+                runCatching {
+                    session.webview.evaluateJavascript(
+                        "(function(){return JSON.stringify({href:location.href.slice(0,120),rs:document.readyState,v:document.querySelectorAll('video').length,f:document.querySelectorAll('iframe').length,t:document.title.slice(0,30)})})()"
+                    ) { r -> Log.i(TAG, "sniff state20: $r") }
+                }
+            }
+        }
         if (session.ticks >= SNIFF_TIMEOUT_TICKS) {
             session.done = true
+            synchronized(session) {
+                Log.i(TAG, "sniff TIMEOUT reqs=${session.requestCount} samples=${session.samples}")
+            }
             teardownSniff(session)
             AppPrefs.clearDouyinPendingSniff(ctx)
             Toast.makeText(ctx, R.string.douyin_sniff_fail, Toast.LENGTH_LONG).show()
@@ -182,7 +345,11 @@ object DouyinFlow {
     private fun injectJs(session: SniffSession, js: String) {
         session.host.runOnUiThread {
             if (sniff !== session || session.done) return@runOnUiThread
-            runCatching { session.webview.evaluateJavascript(js, null) }
+            runCatching {
+                session.webview.evaluateJavascript(js) { r ->
+                    Log.i(TAG, "sniff js ret=${r?.take(60)}")
+                }
+            }
         }
     }
 
@@ -389,7 +556,7 @@ object DouyinFlow {
             val resultFile = File(context.cacheDir, "asr_result_$taskId.json")
             resultFile.writeText(task.getJSONObject("result").toString(), Charsets.UTF_8)
             Log.i(TAG, "douyin dedup reuse: $taskId")
-            Toast.makeText(context, R.string.douyin_toast_dup_reuse, Toast.LENGTH_SHORT).show()
+            safeToast(context, R.string.douyin_toast_dup_reuse)
             Success(resultFile, task.optString("display_name").ifEmpty { displayTitle },
                 taskId, task.optJSONObject("options"))
         } catch (e: Exception) {
@@ -408,6 +575,14 @@ object DouyinFlow {
             openResult(activity, s)
         } else {
             synchronized(pendingResults) { pendingResults.add(s) }
+        }
+    }
+
+    /** 主线程 Toast（服务线程/解析线程上直接 show 会 NPE 炸进程，17:59 事故实证）。 */
+    private fun safeToast(context: Context, resId: Int, long: Boolean = false) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            Toast.makeText(context.applicationContext, resId,
+                if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -450,8 +625,12 @@ object DouyinFlow {
                     .show()
             }
         } else {
-            Toast.makeText(context, context.getString(R.string.asr_failed_prefix) + detail,
-                Toast.LENGTH_LONG).show()
+            safeToast(context, R.string.asr_failed_prefix, long = true)
+            // 失败详情走通知补充（Toast 只放前缀不够说明原因）
+            runCatching {
+                DouyinNotify.postProgress(context,
+                    context.getString(R.string.asr_failed_prefix) + detail)
+            }
         }
     }
 
