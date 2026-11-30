@@ -68,6 +68,7 @@ class AsrResultActivity : AppCompatActivity() {
     private var playingView: View? = null
     private var source = ""
     private var restoredScroll = false
+    private var paragraphSegments: List<Segment>? = null
     private val speakerColors = intArrayOf(0xFF1565C0.toInt(), 0xFFC62828.toInt(), 0xFF2E7D32.toInt(), 0xFF6A1B9A.toInt())
 
     // 关键词搜索：命中（段索引+区间）高亮 + 上一处/下一处跳转，与分享网页行为一致
@@ -98,6 +99,8 @@ class AsrResultActivity : AppCompatActivity() {
         source = intent.getStringExtra("source").orEmpty()
         originalSegments = parseSegments(result.optJSONArray("segments"))
         mandarinSegments = result.optJSONArray("mandarin_segments")?.let { parseSegments(it) }
+        // 段落对象（douyin 防幻觉分组的产物）：与 segments 同形，主视图直接以段落为单元
+        paragraphSegments = parseSegments(result.optJSONArray("paragraphs"))
         showMandarin = mandarinSegments != null
         parseSpeakerNames(result.optJSONObject("speaker_names"))
         aiSummary = result.optString("summary")
@@ -257,7 +260,7 @@ class AsrResultActivity : AppCompatActivity() {
         val parts = mutableListOf(if (mm > 0) String.format(Locale.CHINA, "时长 %d分%02d秒", mm, ss) else "时长 ${totalSec}秒")
         if (source == "douyin") {
             parts.add(getString(R.string.asr_meta_source_douyin))
-            val chars = activeSegments().sumOf { it.text.length }
+            val chars = displaySegments().sumOf { it.text.length }
             if (chars > 0) parts.add(getString(R.string.asr_meta_chars, chars))
         }
         if (hasDiarize) parts.add("区分说话人")
@@ -268,6 +271,10 @@ class AsrResultActivity : AppCompatActivity() {
 
     private fun activeSegments(): List<Segment> =
         if (showMandarin) mandarinSegments ?: originalSegments else originalSegments
+
+    /** 展示/搜索/复制统一视图：服务端生成了段落对象时（douyin），段落即主视图单元
+     *  （回听/长按复制/搜索全部以段落为粒度，begin/end 为所在片段毫秒范围）。 */
+    private fun displaySegments(): List<Segment> = paragraphSegments ?: activeSegments()
 
     private fun speakerColor(id: Int): Int {
         val index = colorOrder[id] ?: 0
@@ -280,27 +287,18 @@ class AsrResultActivity : AppCompatActivity() {
         segBlocks.clear()
         segTexts.clear()
         fallbackNames.clear()
-        // 段落排版（F-53.1）：服务端 LLM 防幻觉分组的段落起点，组间加大间距
-        val paraStarts = HashSet<Int>()
-        AsrTranscriptsJson.parseParagraphGroups(resultJson)?.let { groups ->
-            var cursor = 0
-            for (g in groups) {
-                paraStarts.add(cursor)
-                cursor += g.size
-            }
-        }
         // 颜色按说话人首次出现顺序分配：同一说话人全程同色，跨设备/分享页规则一致
         colorOrder.clear()
-        for (seg in activeSegments()) {
+        for (seg in displaySegments()) {
             if (seg.speaker !in colorOrder) colorOrder[seg.speaker] = colorOrder.size
         }
         val toggle = findViewById<Button>(R.id.asr_toggle_lang)
         toggle.setText(if (showMandarin) R.string.asr_btn_show_original else R.string.asr_btn_show_mandarin)
         val density = resources.displayMetrics.density
-        activeSegments().forEachIndexed { idx, seg ->
+        displaySegments().forEachIndexed { idx, seg ->
             val block = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, ((if (idx in paraStarts && idx > 0) 30 else 10) * density).toInt(), 0, (10 * density).toInt())
+                setPadding(0, (10 * density).toInt(), 0, (10 * density).toInt())
             }
             val labelParts = mutableListOf<String>()
             val speaker = speakerDisplayLabel(seg.speaker)
@@ -332,7 +330,7 @@ class AsrResultActivity : AppCompatActivity() {
                 }
                 // 长按段落：复制本段/从这里复制到末尾（F-53 长文案效率）
                 setOnLongClickListener { v ->
-                    showSegmentCopyMenu(activeSegments().indexOf(seg), v)
+                    showSegmentCopyMenu(displaySegments().indexOf(seg), v)
                     true
                 }
             }
@@ -341,7 +339,7 @@ class AsrResultActivity : AppCompatActivity() {
             segTexts.add(txt)
             container.addView(block)
         }
-        if (activeSegments().isEmpty()) {
+        if (displaySegments().isEmpty()) {
             container.addView(TextView(this).apply {
                 text = getString(R.string.asr_result_empty)
                 textSize = 14f
@@ -377,7 +375,7 @@ class AsrResultActivity : AppCompatActivity() {
 
     /** 段落长按菜单：复制本段 / 复制从该段到末尾。 */
     private fun showSegmentCopyMenu(segIdx: Int, anchor: View) {
-        val segs = activeSegments()
+        val segs = displaySegments()
         if (segIdx !in segs.indices) return
         val items = arrayOf(
             getString(R.string.asr_copy_this_seg),
@@ -413,7 +411,7 @@ class AsrResultActivity : AppCompatActivity() {
         val hits = mutableListOf<SearchHit>()
         if (q.isNotEmpty()) {
             val lq = q.lowercase()
-            activeSegments().forEachIndexed { i, seg ->
+            displaySegments().forEachIndexed { i, seg ->
                 val lower = seg.text.lowercase()
                 var from = 0
                 while (true) {
@@ -441,7 +439,7 @@ class AsrResultActivity : AppCompatActivity() {
     /** 给第 i 段文字上高亮：当前命中橙底白字，其余黄底（与分享网页配色一致）。 */
     private fun paintSegment(i: Int) {
         val tv = segTexts.getOrNull(i) ?: return
-        val text = activeSegments().getOrNull(i)?.text ?: return
+        val text = displaySegments().getOrNull(i)?.text ?: return
         val inSeg = searchHits.withIndex().filter { it.value.segIdx == i }
         if (inSeg.isEmpty()) {
             if (tv.text.toString() != text) tv.text = text

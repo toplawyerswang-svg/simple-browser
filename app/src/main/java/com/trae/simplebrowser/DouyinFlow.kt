@@ -38,6 +38,7 @@ object DouyinFlow {
     private const val SNIFF_TIMEOUT_TICKS = 60           // 隐身嗅探观察上限（秒）
     private const val SNIFF_FRESH_WINDOW_MS = 90_000L    // 菜单入口候选新鲜窗（直链带时效签名）
     private const val PENDING_SNIFF_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+    private const val QUEUE_MAX = 6                      // 嗅探等待队列上限（多视频并行提取）
     private const val NOTIF_CHANNEL_RESULT = "asr_result"
     private const val NOTIF_ID_RESULT = 2004
 
@@ -93,18 +94,40 @@ object DouyinFlow {
     private val sniffHandler = Handler(Looper.getMainLooper())
     private var sniff: SniffSession? = null
 
-    /** 开始后台提取：隐身层渲染分享页，静音开播嗅探直链，全程不占浏览页面、不外放。
-     *  （旧方案独立解析页独立窗口在真机白屏废弃，主 WebView 方案占页面且外放——本层
-     *   复用主窗口渲染环境，规避前两者的问题） */
+    /** 开始后台提取：嗅探单飞（隐身层唯一），余下请求自动排队等续跑。
+     *  捕获/超时即销毁并自动开跑队列下一条；进程被杀/宿主销毁由持久化兜底恢复。 */
     fun startBackgroundSniff(activity: Activity, pageUrl: String, titleHint: String?) {
+        val appCtx = activity.applicationContext
         if (sniff != null) {
-            Toast.makeText(activity.applicationContext, R.string.douyin_sniff_busy,
-                Toast.LENGTH_SHORT).show()
+            val queue = AppPrefs.getDouyinSniffQueue(appCtx).toMutableList()
+            if (queue.size >= QUEUE_MAX) {
+                Toast.makeText(appCtx, appCtx.getString(R.string.douyin_queue_full, QUEUE_MAX),
+                    Toast.LENGTH_SHORT).show()
+                return
+            }
+            queue.add(pageUrl to (titleHint ?: ""))
+            AppPrefs.setDouyinSniffQueue(appCtx, queue)
+            Toast.makeText(appCtx,
+                appCtx.getString(R.string.douyin_queue_pos, queue.size), Toast.LENGTH_SHORT).show()
             return
         }
-        // 留档：中途进程被杀/宿主销毁，回前台自动续跑
-        AppPrefs.setDouyinPendingSniff(activity.applicationContext, pageUrl, titleHint)
+        startSniffInternal(activity, pageUrl, titleHint)
+    }
+
+    /** 取队列下一条并开跑（不检查单飞，调用方保证槽位空闲）；队列空则不动作。 */
+    private fun startNextQueued(host: Activity) {
+        val appCtx = host.applicationContext
+        val queue = AppPrefs.getDouyinSniffQueue(appCtx)
+        if (queue.isEmpty()) return
+        val next = queue.first()
+        AppPrefs.setDouyinSniffQueue(appCtx, queue.drop(1))
+        startSniffInternal(host, next.first, next.second.ifEmpty { null })
+    }
+
+    private fun startSniffInternal(activity: Activity, pageUrl: String, titleHint: String?) {
         val appCtx = activity.applicationContext
+        // 留档：中途进程被杀/宿主销毁，回前台自动续跑
+        AppPrefs.setDouyinPendingSniff(appCtx, pageUrl, titleHint)
         val webview = WebView(activity)
         webview.settings.apply {
             javaScriptEnabled = true
@@ -353,7 +376,7 @@ object DouyinFlow {
         }
     }
 
-    /** 嗅探收尾：销毁隐身层 WebView（UI 线程收口），进度由后续轮询接管。 */
+    /** 嗅探收尾：销毁隐身层 WebView（UI 线程收口），进度由后续轮询接管；随后自动开跑队列下一条。 */
     private fun teardownSniff(session: SniffSession) {
         sniffHandler.post {
             if (sniff !== session) return@post
@@ -364,18 +387,25 @@ object DouyinFlow {
                 session.webview.destroy()
             }
             Log.i(TAG, "douyin bg sniff teardown")
+            // 队列续跑：宿主 Activity 还活着就接着开下一条；宿主没了留给 onResume（队列已持久化）
+            val host = session.host.takeIf { !it.isFinishing && !it.isDestroyed }
+            if (host != null) startNextQueued(host)
         }
     }
 
-    /** MainActivity 回前台：接续上次没跑完的后台嗅探待办（进程被杀/宿主销毁后恢复）。 */
+    /** MainActivity 回前台：优先续跑等待队列，其次接续上次没跑完的嗅探待办。 */
     fun resumePendingSniff(activity: MainActivity) {
         if (sniff != null) return
+        if (AppPrefs.getDouyinSniffQueue(activity).isNotEmpty()) {
+            startNextQueued(activity)
+            return
+        }
         val pending = AppPrefs.getDouyinPendingSniff(activity) ?: return
         if (System.currentTimeMillis() - pending.third > PENDING_SNIFF_MAX_AGE_MS) {
             AppPrefs.clearDouyinPendingSniff(activity)
             return
         }
-        startBackgroundSniff(activity, pending.first, pending.second.ifEmpty { null })
+        startSniffInternal(activity, pending.first, pending.second.ifEmpty { null })
     }
 
     /** 宿主销毁：隐身层 WebView 属于该 Activity 必须随宿主销毁；待办已留档会自动续跑。 */
@@ -569,7 +599,7 @@ object DouyinFlow {
     private fun deliver(context: Context, s: Success) {
         hidePill(context)
         runCatching { NotificationManagerCompat.from(context).cancel(AsrShareFlow.NOTIF_ID_PROGRESS) }
-        postDoneNotification(context)
+        postDoneNotification(context, s.taskId)
         val activity = uiRef.get()
         if (AsrShareFlow.activityResumed && activity != null && !activity.isFinishing) {
             openResult(activity, s)
@@ -586,15 +616,21 @@ object DouyinFlow {
         }
     }
 
-    /** MainActivity 回前台时调用：开后台期间完成的结果页。 */
+    /** MainActivity 回前台：多任务并行完成时逐个不丢——先开最新一条，其余提示去列表看。 */
     fun drainPending(activity: MainActivity) {
         refreshUiRef(activity)
-        val first = synchronized(pendingResults) {
-            val list = pendingResults.toList()
+        val list = synchronized(pendingResults) {
+            val l = pendingResults.toList()
             pendingResults.clear()
-            list.firstOrNull()
+            l
         }
-        if (first != null && !activity.isFinishing) openResult(activity, first)
+        if (list.isEmpty() || activity.isFinishing) return
+        openResult(activity, list.last())
+        if (list.size > 1) {
+            Toast.makeText(activity,
+                activity.getString(R.string.douyin_pending_more, list.size - 1),
+                Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun openResult(activity: MainActivity, s: Success) {
@@ -655,7 +691,7 @@ object DouyinFlow {
         DouyinNotify.postProgress(context, stage)
     }
 
-    private fun postDoneNotification(context: Context) {
+    private fun postDoneNotification(context: Context, taskId: String) {
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return
         DouyinNotify.ensureChannels(context)
@@ -665,6 +701,8 @@ object DouyinFlow {
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE
         )
+        // 多任务并行完成时各用各的 id，互不覆盖
+        val notifId = 2004 + (taskId.hashCode() and 0x7fffffff) % 100000
         val notification = NotificationCompat.Builder(context, NOTIF_CHANNEL_RESULT)
             .setSmallIcon(R.drawable.ic_stat_transcribe)
             .setContentTitle(context.getString(R.string.douyin_notif_title))
@@ -672,7 +710,7 @@ object DouyinFlow {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .build()
-        runCatching { nm.notify(NOTIF_ID_RESULT, notification) }
+        runCatching { nm.notify(notifId, notification) }
     }
 }
 

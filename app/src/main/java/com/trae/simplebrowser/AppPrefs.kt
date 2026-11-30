@@ -33,6 +33,31 @@ object AppPrefs {
     private const val KEY_DOUYIN_PENDING_SNIFF = "douyin_pending_sniff"
     private const val KEY_DOUYIN_DEFERRED_SUBMIT = "douyin_deferred_submit"
     private const val KEY_DOUYIN_CLIP_SEEN = "douyin_clip_seen"
+    private const val KEY_DOUYIN_SNIFF_QUEUE = "douyin_sniff_queue"
+
+    /** 嗅探等待队列（多视频并行提取）：嗅探单飞，余下的排队等自动续跑。 */
+    fun getDouyinSniffQueue(context: Context): List<Pair<String, String>> {
+        val s = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DOUYIN_SNIFF_QUEUE, null) ?: return emptyList()
+        val arr = runCatching { org.json.JSONArray(s) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val u = o.optString("url")
+            if (u.isNotEmpty()) out.add(u to o.optString("title"))
+        }
+        return out
+    }
+
+    fun setDouyinSniffQueue(context: Context, queue: List<Pair<String, String>>) {
+        val arr = org.json.JSONArray()
+        for ((url, title) in queue) {
+            arr.put(org.json.JSONObject().put("url", url).put("title", title))
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_DOUYIN_SNIFF_QUEUE,
+                if (queue.isEmpty()) null else arr.toString()).apply()
+    }
 
     /** 抖音后台嗅探待办（url/title/ts JSON）：嗅探中途进程被杀/宿主销毁时留档，
      *  MainActivity 回前台自动续跑（DouyinFlow.resumePendingSniff）。 */

@@ -13,6 +13,10 @@ import android.os.IBinder
  *  前台服务可保住网络与运行状态，处理不因用户离开而中断。 */
 class AsrProcessingService : Service() {
 
+    /** 在途作业计数：多任务并行轮询（如多个抖音任务）时，先完成的不得停掉
+     *  前台状态——最后一个完成才 stopForeground/stopSelf（否则余下任务切后台被掐网）。 */
+    private val activeJobs = java.util.concurrent.atomic.AtomicInteger(0)
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -28,6 +32,7 @@ class AsrProcessingService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        activeJobs.incrementAndGet()
         val items = uris.zip(mimes) { u, m -> AsrShareFlow.MediaItem(Uri.parse(u), m) }
         val optsJson = intent?.getStringExtra(EXTRA_OPTS)
         val appendTo = intent?.getStringExtra(EXTRA_WXCHAT_APPEND)
@@ -47,8 +52,10 @@ class AsrProcessingService : Service() {
                     }
                 }
             } finally {
-                AsrShareFlow.stopForeground(this)
-                stopSelf()
+                if (activeJobs.decrementAndGet() <= 0) {
+                    AsrShareFlow.stopForeground(this)
+                    stopSelf()
+                }
             }
         }.start()
         return START_NOT_STICKY

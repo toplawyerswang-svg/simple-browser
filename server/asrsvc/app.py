@@ -778,9 +778,40 @@ def generate_summary_todos(st):
 
 # ---------------------------------------------------------------- 段落排版（防幻觉分组）
 
+# ---------------------------------------------------------------- 段落排版（防幻觉分组）
+
+_SENT_SPLIT_RE = re.compile(r'[^。！？!?…]*[。！？!?…]+[」』”’]?')
+
+
+def split_sentences(text):
+    """按中文句末标点机械切句（保留标点与后引号），末尾无标点的余量自成一句。"""
+    out = [m.group(0).strip() for m in _SENT_SPLIT_RE.finditer(text or '')]
+    consumed = sum(len(x) for x in out)
+    rest = (text or '').strip()[consumed:].strip()
+    if rest:
+        out.append(rest)
+    return [x for x in out if x]
+
+
+def build_sentence_units(result):
+    """跨片段切句：每个句子单元携带所在片段的毫秒范围与说话人（机械切片，零改写）。"""
+    units = []
+    for seg in result.get("segments") or []:
+        b, e = seg.get("begin_ms"), seg.get("end_ms")
+        try:
+            b, e = int(b), int(e)
+        except (TypeError, ValueError):
+            b = e = None
+        for sent in split_sentences(str(seg.get("text", ""))):
+            units.append({"text": sent, "begin_ms": b, "end_ms": e,
+                          "speaker": seg.get("speaker", 0)})
+    return units
+
+
 def generate_paragraphs(st):
-    """LLM 只决定分组序号、绝不触碰文字（防幻觉）：输出 groups 序号分组，
-    代码校验恰好按序覆盖 1..N 后写入 result.paragraphs；失败静默不写。"""
+    """段落排版（防幻觉）：机械切句后，LLM 只输出句子序号分组；代码按分组切片
+    拼装段落对象（text 逐字取自原文，begin/end 取所在片段毫秒范围）。
+    分组必须恰好按序覆盖 1..N，否则重试一次，仍失败静默不写。"""
     tid = st.get("task_id") or ""
     if not tid or tid in _gen_inflight:
         return
@@ -789,17 +820,17 @@ def generate_paragraphs(st):
         result = st.get("result") or {}
         if result.get("paragraphs_done") or result.get("paragraphs"):
             return  # 已生成过（可能分组失败），不重复消耗token
-        segs = result.get("segments") or []
-        if len(segs) < 4:
+        units = build_sentence_units(result)
+        if len(units) < 4:
             with _lock:
                 result["paragraphs_done"] = True
             save_task(st)
             return
-        listing = chr(10).join("[%d] %s" % (i, str(s.get("text", "")).strip())
-                               for i, s in enumerate(segs, 1))
+        listing = chr(10).join("[%d] %s" % (i, u["text"])
+                               for i, u in enumerate(units, 1))
         rule_json = '{"groups": [[1,2,3],[4],[5,6,7,8]]}'
         prompt = (
-            "下面是一段视频口播文案的转写，已按停顿切成编号片段。请按话题/场景把它们划分为自然段落。\n"
+            "下面是一段视频口播文案的转写，已按句切成编号片段。请按话题/场景把它们划分为自然段落。\n"
             "规则：\n"
             "1. 只输出 JSON 对象：" + rule_json + "\n"
             "2. groups 内是片段编号；所有编号必须按原顺序、每个恰好出现一次（不许增、删、改序、重复）\n"
@@ -828,20 +859,34 @@ def generate_paragraphs(st):
                             valid = False
                             break
                         flat.append(n)
-            if valid and flat == list(range(1, len(segs) + 1)):
+            if valid and flat == list(range(1, len(units) + 1)):
                 groups = cand
                 break
-        if groups:
-            with _lock:
-                result["paragraphs"] = groups
-                result["paragraphs_done"] = True
-            save_task(st)
-            print("paragraphs generated for", tid, "groups=%d" % len(groups), flush=True)
-        else:
+        if not groups:
             with _lock:
                 result["paragraphs_done"] = True
             save_task(st)
             print("paragraphs validation failed after retry:", tid, flush=True)
+            return
+        paras = []
+        for g in groups:
+            members = [units[i - 1] for i in g]
+            begins = [u["begin_ms"] for u in members if u["begin_ms"] is not None]
+            ends = [u["end_ms"] for u in members if u["end_ms"] is not None]
+            fmt = lambda ms: "%d:%02d" % (ms // 60000, (ms % 60000) // 1000)
+            paras.append({
+                "text": "".join(u["text"] for u in members),
+                "begin_ms": min(begins) if begins else None,
+                "end_ms": max(ends) if ends else None,
+                "begin": fmt(min(begins)) if begins else "",
+                "end": fmt(max(ends)) if ends else "",
+                "speaker": members[0].get("speaker", 0),
+            })
+        with _lock:
+            result["paragraphs"] = paras
+            result["paragraphs_done"] = True
+        save_task(st)
+        print("paragraphs generated for", tid, "paras=%d units=%d" % (len(paras), len(units)), flush=True)
     except Exception as e:
         print("paragraphs generation failed:", e, flush=True)
     finally:
