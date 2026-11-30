@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.trae.simplebrowser.core.AsrServiceGate
 import android.os.IBinder
 
 /** 转写处理前台服务：分享的音视频转写、微信聊天记录转存都放在 dataSync 前台服务里跑。
@@ -18,11 +19,8 @@ class AsrProcessingService : Service() {
         val mimes = intent?.getStringArrayListExtra(EXTRA_MIMES).orEmpty()
         val isWxChat = intent?.getBooleanExtra(EXTRA_WXCHAT, false) == true
         val isDouyin = intent?.getBooleanExtra(EXTRA_DOUYIN, false) == true
-        if (uris.isEmpty() && !isDouyin) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (!isDouyin && intent?.getStringExtra(EXTRA_OPTS).isNullOrEmpty()) {
+        if (!AsrServiceGate.allow(uris.isEmpty(), isDouyin, isWxChat,
+                intent?.getStringExtra(EXTRA_OPTS).isNullOrEmpty())) {
             stopSelf()
             return START_NOT_STICKY
         }
