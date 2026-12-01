@@ -58,6 +58,9 @@ object QuietHours {
             .apply()
         // 仅首次使用时初始化水位；已有水位时不动，避免吞掉待补响进度（如免打扰中改配置被推迟的补响）
         if (lastProcessed(context) == null) markProcessed(context, LocalDateTime.now())
+        // 按新配置再释放一次：若新配置已不在窗口内（如停用屏蔽/缩短窗口），
+        // 此前被推迟的补响（含免打扰窗口内退出积压的）在此立即补响；仍在窗口内则继续推迟
+        catchUpIfNeeded(context)
         scheduleCatchUp(context)
         StatusService.start(context)
     }
@@ -110,11 +113,12 @@ object QuietHours {
     }
 
     private fun catchUp(context: Context, c: QuietConfig, includeActive: Boolean) {
-        if (DndManager.isActive(context)) {
-            // 免打扰中：补响推迟到免打扰退出时统一处理，避免静音期间连环响铃
+        val now = LocalDateTime.now()
+        if (QuietWindows.makeupDeferred(c, now, DndManager.isActive(context))) {
+            // 免打扰中/屏蔽窗口内：一切补响推迟（免打扰在窗口中退出时，
+            // 由窗口结束的例行补响统一处理），不推进水位，避免吞掉待补响进度
             return
         }
-        val now = LocalDateTime.now()
         var from = lastProcessed(context)
         if (from == null) {
             // 首次启用：不追溯历史，从现在开始观察

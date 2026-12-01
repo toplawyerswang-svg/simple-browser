@@ -224,4 +224,34 @@ class QuietWindowsTest {
         )
         assertTrue(missedEnd.isEmpty())
     }
+
+    // ---------------- 补响时机决策（makeupDeferred）----------------
+    // 场景原型：2026-12-01（周二）21:53 开免打扰、次日 00:53 退出，
+    // 退出补响 19 条穿透当日屏蔽窗（22:00–08:00）
+
+    @Test
+    fun makeup_deferred_when_dnd_exits_inside_window() {
+        // 免打扰退出时刻仍在屏蔽窗口内 → 一切补响推迟到窗口结束
+        assertTrue(QuietWindows.makeupDeferred(weekdayNight, t("2026-12-02 00:53:04"), dndActive = false))
+        assertTrue(QuietWindows.makeupDeferred(weekdayNight, t("2026-12-02 02:00:00"), dndActive = false))
+        // 窗口结束时刻不含 → 窗口刚结束即可补响
+        assertFalse(QuietWindows.makeupDeferred(weekdayNight, t("2026-12-02 08:00:00"), dndActive = false))
+        // 白天免打扰退出（窗口外）→ 立即补响，维持原行为
+        assertFalse(QuietWindows.makeupDeferred(weekdayNight, t("2026-12-01 15:00:00"), dndActive = false))
+    }
+
+    @Test
+    fun makeup_deferred_while_dnd_active() {
+        // 免打扰进行中一律推迟，无论是否在屏蔽窗口内
+        assertTrue(QuietWindows.makeupDeferred(weekdayNight, t("2026-12-01 15:00:00"), dndActive = true))
+        assertTrue(QuietWindows.makeupDeferred(weekdayNight, t("2026-12-01 23:30:00"), dndActive = true))
+    }
+
+    @Test
+    fun makeup_not_deferred_when_quiet_disabled() {
+        // 屏蔽功能停用时，退出免打扰立即补响；免打扰进行中仍推迟
+        val off = QuietConfig(enabled = false)
+        assertFalse(QuietWindows.makeupDeferred(off, t("2026-12-02 00:53:04"), dndActive = false))
+        assertTrue(QuietWindows.makeupDeferred(off, t("2026-12-02 00:53:04"), dndActive = true))
+    }
 }

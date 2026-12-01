@@ -71,6 +71,15 @@ object QuietWindows {
     }
 
     /**
+     * 此刻是否应当推迟一切补响：免打扰进行中，或当前正处于屏蔽窗口内。
+     * 免打扰可能在窗口中结束（手动关/自动退出），其退出补响若立即执行会穿透夜间静音
+     * （2026-12-02 实证：00:53 免打扰退出连补 19 条，打穿每日屏蔽窗），
+     * 故统一推迟到窗口结束后的例行补响，由水位保证只补一次。
+     */
+    fun makeupDeferred(c: QuietConfig, now: LocalDateTime, dndActive: Boolean): Boolean =
+        dndActive || isQuiet(c, now)
+
+    /**
      * 反推 (fromExcl, until] 内落在屏蔽窗口中的提醒触发点。
      * includeActive=false 时只统计已结束的窗口（进行中窗口的错过留到窗口结束再补响）；
      * includeActive=true 时把进行中窗口已过去的部分也算上（用于改配置/关闭屏蔽时立即释放）。
