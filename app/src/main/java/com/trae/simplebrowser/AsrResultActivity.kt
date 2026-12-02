@@ -99,8 +99,10 @@ class AsrResultActivity : AppCompatActivity() {
         source = intent.getStringExtra("source").orEmpty()
         originalSegments = parseSegments(result.optJSONArray("segments"))
         mandarinSegments = result.optJSONArray("mandarin_segments")?.let { parseSegments(it) }
-        // 段落对象（douyin 防幻觉分组的产物）：与 segments 同形，主视图直接以段落为单元
-        paragraphSegments = parseSegments(result.optJSONArray("paragraphs"))
+        // 段落对象（douyin 防幻觉分组的产物）：与 segments 同形，主视图直接以段落为单元。
+        // 仅 douyin 任务有此字段——普通音频/视频必须保持 null 语义（回落 activeSegments），
+        // 且 optJSONArray 可能返回 null，绝不能直传非空形参（v1.26.9 曾因此全量 NPE 闪退）
+        paragraphSegments = result.optJSONArray("paragraphs")?.let { parseSegments(it) }
         showMandarin = mandarinSegments != null
         parseSpeakerNames(result.optJSONObject("speaker_names"))
         aiSummary = result.optString("summary")
@@ -235,10 +237,11 @@ class AsrResultActivity : AppCompatActivity() {
             .putExtra("has_mandarin", mandarinSegments != null))
     }
 
-    private fun parseSegments(arr: JSONArray): List<Segment> {
-        val list = ArrayList<Segment>(arr.length())
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
+    /** 服务端字段缺失时 optJSONArray 返回 null——入参按可空处理返回空列表，调用方各自决定回退语义。 */
+    private fun parseSegments(arr: JSONArray?): List<Segment> {
+        val list = ArrayList<Segment>(arr?.length() ?: 0)
+        for (i in 0 until (arr?.length() ?: 0)) {
+            val o = arr?.optJSONObject(i) ?: continue
             list.add(
                 Segment(
                     speaker = o.optInt("speaker", 0),

@@ -723,3 +723,17 @@
 | 发布（v1.26.7/81） | **已发布 soft.orientlaw.cn 条目2**（2026-11-30 18:10 用户指示发布）：文件 `69cf02e2-772a-49bd-9b5a-d66de50bb87d.apk`，6357596 字节，sha256 `20ffc0b3…`；公网 latest=**81/1.26.7**，令牌下载 200 字节与 sha256 双验一致；回滚 SQL `/root/shareware-rollback-20261130-v1.26.7.sql`（旧包 80/1.26.6 `5e476da0-….apk` 留盘）。提交 b18fe03 推 origin+private 双远端。验收机已装 1.26.7 同体，用户可 APP「版本更新」自助升级 |
 | 发布（v1.26.8/82） | **已发布 soft 条目2**（2026-11-30 18:1x 拍板发布）：文件 `f8618986-95cc-4e97-acdf-2aa41cb05be9.apk`，6358252 字节，sha256 `d348384a…`；公网 latest=**82/1.26.8** 下载哈希双验一致；回滚 SQL `/root/shareware-rollback-20261130-v1.26.8.sql`。**常设授权生效：本项目更新批次完成即自动发布，不再询问**（2026-11-30 用户拍板，记入 memory lightboat-auto-publish）|
 | 发布（v1.26.9/83） | **已发布 soft 条目2**（2026-11-30 20:5x 用户指示发布，设备离线未真机验证、用户自担）：文件 `a603bfc2-2fae-4389-8ad0-c731cce63071.apk`，6359860 字节，sha256 `107b4445…`；公网 latest=**83/1.26.9** 下载哈希双验一致；回滚 SQL `/root/shareware-rollback-20261130-v1.26.9.sql`（旧包 82 留盘）。**未真机验证项**：多视频嗅探排队、每任务通知 id、段落对象渲染（83 客户端）——用户升级后即真机验证，异常反馈回滚 82。提交 6fcfdc0 推双远端 |
+
+### F-55 普通音/视频转写结果打不开——结果页 NPE 闪退 + 列表 null 假条目（2026-12-02，v1.26.10/84）
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 用户报告：新发音频与历史成功音频全部"看不到解析结果"；抖音文案不受影响。服务端日志实证 `GET /api/asr/task/null → 404`（15:17 连发 4 次，恰为用户操作时段）；15:15:50 提交的通话录音 9616b883 服务端 SUCCEEDED、结果在库——服务端转写从未坏过，坏的是"看结果"通道 |
+| 根因①（主） | 6fcfdc0（v1.26.9/83）`AsrResultActivity` 新增 `paragraphSegments = parseSegments(result.optJSONArray("paragraphs"))` 未做 null 防护：普通音/视频无 paragraphs 字段 → optJSONArray 返回 null → 传入非空形参 `arr.length()` 直接 NPE → 结果页 onCreate 必崩。抖音任务服务端生成 paragraphs 所以独活——这正是"F-53 自测全绿"的盲区 |
+| 根因②（次） | asrsvc `list_tasks` 扫 `DATA.glob("*.json")` 只排除 `.share.json` 不排除 `.folder.json`：44 个资料夹文件（有 owner 无 task_id）混进列表成为 `task_id: 显式null` 假条目；客户端 `optString("task_id")` 触发 org.json null 陷阱得字面 `"null"` 串 → 列表 44 条"未命名录音"可点 → task/null 404（资料夹上线以来即存在，v1.26.9 的 NPE 把主力症状顶上前才暴露） |
+| 哪一刀引入 | ①83 客户端段落渲染；②资料夹功能上线时的服务端 glob 口径（隐患潜伏，日志今天才实证到用户侧）。为何回归漏测：①Activity 渲染 JVM 盖不住 + 83 发布时设备离线客户端三项未真机验证；②假条目名字"未命名录音"排列表尾，用户从未点中 |
+| 修复 | ①`parseSegments` 形参改可空（null→空列表），paragraphSegments 恢复 `?.let{}` null 语义保住回退链；②服务端 list_tasks/propagate_person/purge_expired_audio 三处 glob 补排 `.folder.json`，list_tasks 另加无 task_id 兜底（启动迁移处 4186 原有防护未动）；③客户端 SettingsActivity/FolderActivity 列表消费点加 `id=="null"` 跳过（纵深兜底） |
+| 测试 | 新增 `server/asrsvc/test_list_tasks_null_guard.py`（沙箱 test_client）：修复前旧版跑同套件 **3 FAIL（[null,null,…] 复现）→ 修复后 7/7 绿**，测试有效性实证。JVM 258 例绿。消费者回归：/api/asr/tasks 三个消费者逐个核过——DouyinExtractActivity 按 source 过滤不受影响；SettingsActivity/FolderActivity 防御已加 |
+| 服务端部署 | bak-nulllist-20261202 备份 → md5 双端一致确认 → py_compile → systemctl restart → active；线上实测 `/api/asr/tasks` **99 条全带 task_id、null 条目=0**（修复前 99+44 假条目） |
+| 发布（v1.26.10/84） | **已发布 soft 条目2**（2026-12-02 15:4x 常设授权自动发布）：文件 `5cb3fbcb-8026-46ef-8f3a-4e0e5c0e8cbb.apk`，6359884 字节，sha256 `9c1060df…`；公网 latest=**84/1.26.10** 下载哈希双验一致；回滚 SQL `/root/shareware-rollback-20261202-v1.26.10.sql`（旧包 83 留盘） |
+| 未验证项 | **设备离线，未真机验证**：普通音频结果页打开不闪退、列表假条目消失、资料夹挑选面板正常。补验路径：用户手机 APP「版本更新」升 84 → 设置页转写列表点开任一历史音频应正常显示 → 通话-13405536399-202612021505 这条（今天 15:15 提交的那条）应能直接看到结果。异常反馈可回滚 83 |

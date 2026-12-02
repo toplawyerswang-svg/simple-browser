@@ -1404,6 +1404,8 @@ class SettingsActivity : AppCompatActivity() {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("task_id")
+                    // 无 id 条目直接跳过（optString 对 JSON null 返回字面 "null" 串，isEmpty 拦不住）
+                    if (id.isEmpty() || id == "null") continue
                     if (id in filed) continue  // 已归档：不出现在根目录
                     parsed.add(
                         TaskItem(

@@ -648,7 +648,7 @@ def propagate_person(user, person):
     pid = person["person_id"]
     updated = 0
     for p in DATA.glob("*.json"):
-        if p.name.endswith(".share.json"):
+        if p.name.endswith(".share.json") or p.name.endswith(".folder.json"):
             continue
         try:
             st = json.loads(p.read_text(encoding="utf-8"))
@@ -1228,7 +1228,9 @@ def list_tasks():
         share_counts[sh.get("task_id")] = share_counts.get(sh.get("task_id"), 0) + 1
     items = []
     for p in DATA.glob("*.json"):
-        if p.name.endswith(".share.json"):
+        # 只收转写任务文件：folder 等旁支文件混入会成为 task_id=null 的假条目
+        # （客户端 optString 把 JSON null 变成字面 "null"，点开即 task/null 404）
+        if p.name.endswith(".share.json") or p.name.endswith(".folder.json"):
             continue
         try:
             st = json.loads(p.read_text(encoding="utf-8"))
@@ -1236,6 +1238,8 @@ def list_tasks():
             continue
         if st.get("owner") != user:
             continue
+        if not st.get("task_id"):
+            continue  # 兜底：未来新增文件类型不再把 null 塞进任务列表
         r = st.get("result") or {}
         items.append({
             "task_id": st.get("task_id"),
@@ -1321,8 +1325,8 @@ def purge_expired_audio():
         except (OSError, ValueError):
             continue
     for p in DATA.glob("*.json"):
-        if p.name.endswith(".share.json"):
-            continue
+        if p.name.endswith(".share.json") or p.name.endswith(".folder.json"):
+            continue  # 资料夹文件绝不能进任务清理循环（防未来字段撞车误删）
         try:
             st = json.loads(p.read_text(encoding="utf-8"))
             if st.get("status") == "FAILED" and now - st.get("created_at", now) > AUDIO_RETENTION_SECONDS:

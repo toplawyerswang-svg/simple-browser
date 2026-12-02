@@ -1224,7 +1224,8 @@ class FolderActivity : AppCompatActivity() {
                 for (i in 0 until tasks.length()) {
                     val o = tasks.optJSONObject(i) ?: continue
                     val id = o.optString("task_id")
-                    if (id.isEmpty() || o.optString("status") != "SUCCEEDED") continue
+                    // 无 id 条目直接跳过（optString 对 JSON null 返回字面 "null" 串，isEmpty 拦不住）
+                    if (id.isEmpty() || id == "null" || o.optString("status") != "SUCCEEDED") continue
                     if (("task" to id) in filed) continue  // 已归档（含本夹）：不可再挑
                     val sec = o.optLong("duration_ms") / 1000
                     val meta = buildString {

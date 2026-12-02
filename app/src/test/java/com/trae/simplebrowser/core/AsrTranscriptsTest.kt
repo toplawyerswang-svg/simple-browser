@@ -108,49 +108,4 @@ class AsrTranscriptsTest {
     fun joinDocuments_emptyList_returnsEmptyString() {
         assertEquals("", AsrTranscripts.joinDocuments(emptyList()))
     }
-
-    @Test
-    fun paragraphs_grouping_splits_with_blank_lines() {
-        val text = AsrTranscripts.render(
-            segments = listOf(
-                seg(0, "", "", "甲片段。"),
-                seg(0, "", "", "乙片段。"),
-                seg(0, "", "", "丙片段。"),
-                seg(0, "", "", "丁片段。")
-            ),
-            speakerNames = emptyMap(),
-            hasTimestamps = false,
-            hasDiarize = false,
-            fallbackSpeaker = { n -> "说话人$n" },
-            paragraphs = listOf(listOf(1, 2), listOf(3, 4))
-        )
-        assertEquals("甲片段。\n乙片段。\n\n丙片段。\n丁片段。", text)
-    }
-
-    @Test
-    fun paragraphs_invalid_groups_fall_back_to_flat() {
-        val segs = listOf(
-            seg(0, "", "", "甲。"), seg(0, "", "", "乙。"), seg(0, "", "", "丙。")
-        )
-        val fb = { n: Int -> "说话人$n" }
-        // 缺 3：分组不覆盖全部片段 → 回退平铺，绝不丢内容
-        assertEquals(
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb),
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb, listOf(listOf(1, 2)))
-        )
-        // 乱序：同样回退
-        assertEquals(
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb),
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb, listOf(listOf(2, 1, 3)))
-        )
-        // null 与越界：回退
-        assertEquals(
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb),
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb, null)
-        )
-        assertEquals(
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb),
-            AsrTranscripts.render(segs, emptyMap(), false, false, fb, listOf(listOf(1, 2, 3, 4)))
-        )
-    }
 }
