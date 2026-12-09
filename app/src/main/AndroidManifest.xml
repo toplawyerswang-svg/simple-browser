@@ -69,6 +69,11 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <activity
+            android:name=".SmartArchiveActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <service
             android:name=".VideoDownloadService"
             android:exported="false"

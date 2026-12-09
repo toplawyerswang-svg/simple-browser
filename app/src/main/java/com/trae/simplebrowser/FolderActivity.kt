@@ -38,6 +38,7 @@ import java.util.Locale
 class FolderActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityFolderBinding
+    private var firstResume = true
     private var folders: List<AsrClient.FolderInfo> = emptyList()
     private var detail: AsrClient.FolderDetail? = null
     private val adapter = FolderAdapter()
@@ -121,6 +122,16 @@ class FolderActivity : AppCompatActivity() {
             }
         })
         loadList()
+    }
+
+    /** 从智能归档/结果页返回时刷新可见层（夹列表或详情），避免成员/新建夹不同步。 */
+    override fun onResume() {
+        super.onResume()
+        if (firstResume) {
+            firstResume = false
+            return
+        }
+        if (detail == null) loadList() else loadDetail()
     }
 
     override fun onBackPressed() {

@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -32,8 +33,138 @@ object FolderAddFlow {
             copy = copy, onDone = onDone)
     }
 
-    /** 批量移入：payload 为 (kind, ref) 列表；copy=false 服务端逐条 move（一条记录只归属
-     *  一个夹），copy=true 复制语义（保留其他夹归属，一条记录可同时在多个夹）。
+    /** 直接移入/拷贝到指定资料夹（不弹选夹框；智能归档/一键采纳用）。
+     *  copy=false 移动语义，copy=true 追加语义（保留其他夹归属）。 */
+    fun moveTo(activity: AppCompatActivity, folderId: String, folderName: String,
+               payload: List<Pair<String, String>>, copy: Boolean = false,
+               onDone: () -> Unit = {}) {
+        if (payload.isEmpty() || folderId.isEmpty()) return
+        addBatch(activity, folderId, folderName, payload, onDone, {}, copy)
+    }
+
+    /** 拷贝到（可一次多选多个夹）：从选夹弹窗勾选多个目标，全部用 copy=true 追加；
+     *  与 moveBatch 的搬家语义分开，调用方在入口上明确区分「移入」「拷贝到」。 */
+    fun copyToBatch(activity: AppCompatActivity, payload: List<Pair<String, String>>,
+                    dialogTitle: String? = null, onSettle: (() -> Unit)? = null,
+                    onDone: () -> Unit = {}) {
+        if (payload.isEmpty()) return
+        var settled = false
+        fun settle() {
+            if (!settled) {
+                settled = true
+                activity.runOnUiThread { onSettle?.invoke() }
+            }
+        }
+        Thread {
+            try {
+                val list = AsrClient.listFolders(activity)
+                activity.runOnUiThread {
+                    if (dead(activity)) return@runOnUiThread
+                    val title = dialogTitle
+                        ?: activity.getString(R.string.folder_copy_to_title, payload.size)
+                    showCopyPicker(activity, list, title, payload, onDone, ::settle)
+                }
+            } catch (e: Exception) {
+                showError(activity, e)
+                settle()
+            }
+        }.start()
+    }
+
+    /** 多选目标夹弹窗：勾选 2~3 个夹后一次追加；行显示容量与研究部徽标。 */
+    private fun showCopyPicker(activity: AppCompatActivity,
+                               folders: List<AsrClient.FolderInfo>,
+                               title: String,
+                               payload: List<Pair<String, String>>,
+                               onDone: () -> Unit, settle: () -> Unit) {
+        var dialog: AlertDialog? = null
+        val selected = LinkedHashSet<String>()
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(activity, 20), dp(activity, 4), dp(activity, 20), dp(activity, 2))
+        }
+        val listBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        if (folders.isEmpty()) {
+            listBox.addView(TextView(activity).apply {
+                text = activity.getString(R.string.folder_copy_no_folders)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(secondaryColor(activity))
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 96)))
+        } else {
+            folders.forEach { f ->
+                val label = buildString {
+                    append(f.name)
+                    append("（").append(f.itemCount).append("/50）")
+                    if (f.yj != null) append(" · 研究部")
+                }
+                listBox.addView(CheckBox(activity).apply {
+                    text = label
+                    textSize = 14f
+                    setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6))
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) selected.add(f.folderId) else selected.remove(f.folderId)
+                        dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.text =
+                            activity.getString(R.string.folder_copy_to_selected, selected.size)
+                    }
+                })
+            }
+        }
+        val scroller = ScrollView(activity).apply { addView(listBox); isFillViewport = false }
+        root.addView(scroller, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            minOf(dp(activity, 340), maxOf(dp(activity, 96), folders.size * dp(activity, 52)))))
+        dialog = AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setView(root)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> settle() }
+            .setPositiveButton(activity.getString(R.string.folder_copy_to_selected, 0), null)
+            .create()
+        dialog.setOnShowListener {
+            dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = folders.isNotEmpty()
+        }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            if (selected.isEmpty()) {
+                Toast.makeText(activity, R.string.folder_copy_select_empty, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val targets = folders.filter { it.folderId in selected }
+            dialog.dismiss()
+            copyToFolders(activity, targets, payload, onDone, settle)
+        }
+    }
+
+    /** 逐夹追加（copy=true）；汇总 added 条次与失败条次。 */
+    private fun copyToFolders(activity: AppCompatActivity,
+                              folders: List<AsrClient.FolderInfo>,
+                              payload: List<Pair<String, String>>,
+                              onDone: () -> Unit, settle: () -> Unit) {
+        Thread {
+            var added = 0
+            var failed = 0
+            for (f in folders) {
+                try {
+                    val (a, _, fail) = AsrClient.folderAddItems(activity, f.folderId, payload, true)
+                    added += a
+                    failed += fail
+                } catch (e: Exception) {
+                    failed += payload.size
+                }
+            }
+            activity.runOnUiThread {
+                if (dead(activity)) return@runOnUiThread
+                Toast.makeText(activity,
+                    activity.getString(R.string.folder_copy_multi_result,
+                        folders.size, added, failed), Toast.LENGTH_LONG).show()
+                if (added > 0) onDone()
+                settle()
+            }
+        }.start()
+    }
+     /** 批量移入：payload 为 (kind, ref) 列表；copy=false 服务端逐条 move（一条记录只归属
+     *  一个夹），copy=true 复制语义（保留其他夹归属）。
      *  onSettle 只触发一次且无论取消/失败/成功都会走到（收尾用，如转存流程弹结果），
      *  与 onDone（仅移入成功后刷新调用方）互补；均在 UI 线程回调。
      *  注意 onDone 保持在参数末位——既有调用方用尾随 lambda 传它。 */

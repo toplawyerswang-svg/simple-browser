@@ -82,6 +82,7 @@ class AsrBatchResultActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.asr_btn_copy).setOnClickListener { copyOrShare(share = false) }
         findViewById<Button>(R.id.asr_btn_move_folder).setOnClickListener { moveToFolder() }
+        findViewById<Button>(R.id.asr_btn_copy_to).setOnClickListener { copyToFolder() }
         findViewById<Button>(R.id.asr_btn_share).setOnClickListener { copyOrShare(share = true) }
         findViewById<Button>(R.id.asr_btn_share_link).setOnClickListener {
             AsrLinkBatch.generateAndShow(this, entries.map { it.name to it.taskId })
@@ -115,6 +116,11 @@ class AsrBatchResultActivity : AppCompatActivity() {
     /** 整批移入资料夹：与列表多选移入同一套归夹流程（选已有夹/新建）。 */
     private fun moveToFolder() {
         FolderAddFlow.moveBatch(this, entries.map { "task" to it.taskId })
+    }
+
+    /** 整批拷贝到（可一次多选多个夹，保留原有归属）。 */
+    private fun copyToFolder() {
+        FolderAddFlow.copyToBatch(this, entries.map { "task" to it.taskId })
     }
 
     /** 整批复制/分享：本地结果文件直接读，不走网络；单篇读取失败不阻断其余。 */

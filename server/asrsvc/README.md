@@ -113,3 +113,13 @@
   `/opt/funasr-svc/config.json` 的 `spk_centroid_dist` 并 `systemctl restart funasr`，
   再跑一轮生产 3.55h 验证（预期 ≤4 个标签）后收口。注意循环测试文件是病态样本
   （完全相同音频×12），真实长会议的表现需拿真实长录音再校一轮。
+
+## 智能归档建议（F-58）
+
+- 转写成功（`SUCCEEDED`）后异步为「未归夹」任务生成资料夹建议，存 task JSON 的 `folder_suggestion`；
+  `GET /api/asr/tasks` 原样携带。规则命中（联系人=夹名/成员）不调模型，其余用 DeepSeek 对节选+资料夹画像判定。
+- 接口：`GET /api/asr/task/<tid>/suggestion`；`POST .../suggestion/dismiss|reset`；
+  `POST /api/asr/folders/suggest`（`task_ids?/max_tasks?/refresh?`，存量按需异步，单次≤20）。
+- 只读建议：绝不自动建夹/移入；采纳由 APP 走 `folders/<fid>/items/batch`（`copy=true` 保留其他夹归属）。
+- 配置：`folder_suggest_enabled`、`folder_suggest_daily_limit`（默认 200）、`folder_suggest_llm_timeout`、
+  `folder_suggest_min_confidence`；embedding 与完整转写不外发，节选上限 900 字。

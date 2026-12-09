@@ -630,6 +630,44 @@
                         android:textColor="#C0C0C0" />
                 </LinearLayout>
 
+                                <!-- 智能归档入口：未归档录音的模型建议集中审核（F-58） -->
+                <LinearLayout
+                    android:id="@+id/asr_smart_entry"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:background="#FFFFFF"
+                    android:gravity="center_vertical"
+                    android:layout_marginTop="1dp"
+                    android:paddingStart="20dp"
+                    android:paddingEnd="16dp"
+                    android:paddingTop="12dp"
+                    android:paddingBottom="12dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="✨"
+                        android:textSize="20sp" />
+
+                    <TextView
+                        android:id="@+id/asr_smart_entry_text"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="@string/smart_entry_none"
+                        android:textSize="14sp"
+                        android:textColor="#212121" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="›"
+                        android:textSize="20sp"
+                        android:textColor="#C0C0C0" />
+                </LinearLayout>
+
                 <!-- 关键词搜索：本地过滤当前列表（多选模式下隐藏） -->
                 <EditText
                     android:id="@+id/asr_search_input"
@@ -691,7 +729,7 @@
                         android:layout_marginTop="4dp"
                         android:orientation="horizontal">
 
-                        <!-- 四按钮并排：归零 MaterialButton 横向 inset，窄屏不换行 -->
+                        <!-- 五按钮并排：归零 MaterialButton 横向 inset，窄屏不换行 -->
                         <Button
                             android:id="@+id/asr_sel_move"
                             android:layout_width="0dp"
@@ -704,6 +742,21 @@
                             android:paddingEnd="2dp"
                             android:textSize="12sp"
                             android:text="@string/folder_move_to"
+                            android:insetLeft="0dp"
+                            android:insetRight="0dp" />
+
+                        <Button
+                            android:id="@+id/asr_sel_copy_to"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginHorizontal="3dp"
+                            android:maxLines="1"
+                            android:minHeight="0dp"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:textSize="12sp"
+                            android:text="@string/asr_btn_copy_to"
                             android:insetLeft="0dp"
                             android:insetRight="0dp" />
 
@@ -927,6 +980,17 @@
                         android:layout_weight="1"
                         android:textSize="13sp"
                         android:textColor="#1565C0" />
+
+                    <Button
+                        android:id="@+id/wxchat_sel_copy_to"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:minHeight="0dp"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:textSize="13sp"
+                        android:text="@string/asr_btn_copy_to" />
 
                     <Button
                         android:id="@+id/wxchat_sel_move"

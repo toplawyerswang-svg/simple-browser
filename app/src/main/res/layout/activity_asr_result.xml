@@ -203,7 +203,7 @@
         android:padding="12dp"
         android:background="#FFFFFF">
 
-        <!-- 四按钮并排：MaterialButton 默认 12dp 横向 inset 归零，窄屏才放得下四个汉字标签 -->
+        <!-- 五按钮并排：MaterialButton 默认 12dp 横向 inset 归零，窄屏才放得下五个汉字标签 -->
         <Button
             android:id="@+id/asr_btn_copy"
             android:layout_width="0dp"
@@ -229,6 +229,19 @@
             android:textSize="13sp"
             android:insetLeft="0dp"
             android:insetRight="0dp" />
+        <Button
+            android:id="@+id/asr_btn_copy_to"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginHorizontal="3dp"
+            android:maxLines="1"
+            android:padding="0dp"
+            android:text="@string/asr_btn_copy_to"
+            android:textSize="13sp"
+            android:insetLeft="0dp"
+            android:insetRight="0dp" />
+
 
         <Button
             android:id="@+id/asr_btn_share"

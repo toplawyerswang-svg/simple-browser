@@ -465,6 +465,30 @@ object AsrClient {
         val yj: YanjiubuBinding? = null
     )
 
+    /** 智能归档候选目标：kind=folder 为现有资料夹，kind=new 为建议新建（folder_id 为空）。 */
+    data class SuggestionTarget(
+        val kind: String,
+        val folderId: String,
+        val name: String,
+        val confidence: Double,
+        val reason: String
+    )
+
+    /** 列表携带的紧凑建议：state/top/count，足够画列表 chip。 */
+    data class FolderSuggestion(
+        val state: String,
+        val top: SuggestionTarget?,
+        val count: Int,
+        val generatedAt: Long
+    )
+
+    /** 单条任务的完整建议（候选多选、重新分析用）。 */
+    data class FolderSuggestionDetail(
+        val state: String,
+        val targets: List<SuggestionTarget>,
+        val generatedAt: Long
+    )
+
     /** 研究部侧的绑定视角（asrsvc 归一后的紧凑字段）。 */
     data class YanjiubuBinding(
         val yjFolderId: String,
@@ -635,6 +659,71 @@ object AsrClient {
         checkCode(code, body)
         val arr = JSONObject(body).optJSONArray("folders") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseFolder) }
+    }
+
+    /** 解析 list_tasks 里携带的建议对象；无建议返回 null。 */
+    fun parseFolderSuggestion(o: JSONObject?): FolderSuggestion? {
+        if (o == null) return null
+        val targets = parseSuggestionTargets(o.optJSONArray("suggestions"))
+        return FolderSuggestion(
+            state = o.optString("state"),
+            top = targets.firstOrNull(),
+            count = targets.size,
+            generatedAt = (o.optDouble("generated_at", 0.0) * 1000).toLong()
+        )
+    }
+
+    private fun parseSuggestionTargets(arr: JSONArray?): List<SuggestionTarget> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<SuggestionTarget>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(SuggestionTarget(
+                kind = o.optString("kind", "folder"),
+                folderId = o.optString("folder_id"),
+                name = o.optString("name"),
+                confidence = o.optDouble("confidence", 0.0),
+                reason = o.optString("reason")
+            ))
+        }
+        return out
+    }
+
+    /** 单条任务的完整建议（含候选夹/新建建议）。 */
+    fun getFolderSuggestion(context: Context, taskId: String): FolderSuggestionDetail {
+        val conn = connection(context, "$BASE_URL/task/$taskId/suggestion")
+        val code = conn.responseCode
+        val body = readBody(conn, code)
+        checkCode(code, body)
+        val o = JSONObject(body).optJSONObject("folder_suggestion") ?: JSONObject()
+        return FolderSuggestionDetail(
+            state = o.optString("state", "none"),
+            targets = parseSuggestionTargets(o.optJSONArray("suggestions")),
+            generatedAt = (o.optDouble("generated_at", 0.0) * 1000).toLong()
+        )
+    }
+
+    /** 按需分析未归档录音（存量补分析，服务端异步执行）。返回 (scheduled, skipped)。 */
+    fun requestFolderSuggestions(context: Context, taskIds: List<String>? = null,
+                                 maxTasks: Int = 20, refresh: Boolean = false): Pair<Int, Int> {
+        val payload = JSONObject().put("max_tasks", maxTasks).put("refresh", refresh)
+        if (taskIds != null) {
+            val arr = JSONArray()
+            taskIds.forEach { arr.put(it) }
+            payload.put("task_ids", arr)
+        }
+        val j = postJson(context, "$BASE_URL/folders/suggest", token(context), payload)
+        return j.optInt("scheduled", 0) to j.optInt("skipped", 0)
+    }
+
+    /** 忽略单条建议（服务端记住，换设备也不再提示）。 */
+    fun dismissFolderSuggestion(context: Context, taskId: String) {
+        postJson(context, "$BASE_URL/task/$taskId/suggestion/dismiss", token(context), JSONObject())
+    }
+
+    /** 清掉旧建议并重新排队分析。 */
+    fun resetFolderSuggestion(context: Context, taskId: String) {
+        postJson(context, "$BASE_URL/task/$taskId/suggestion/reset", token(context), JSONObject())
     }
 
     /** 新建文件夹，返回 folder_id。 */

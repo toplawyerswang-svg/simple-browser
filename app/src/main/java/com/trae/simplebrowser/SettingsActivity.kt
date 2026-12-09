@@ -47,6 +47,7 @@ import com.trae.simplebrowser.core.DownloadKind
 import com.trae.simplebrowser.core.DownloadRecord
 import com.trae.simplebrowser.core.DownloadStatus
 import com.trae.simplebrowser.core.FolderDeepLink
+import com.trae.simplebrowser.core.SmartFiling
 import com.trae.simplebrowser.databinding.ActivitySettingsBinding
 import java.io.File
 import java.text.SimpleDateFormat
@@ -98,7 +99,8 @@ class SettingsActivity : AppCompatActivity() {
         val createdAt: Long,
         val durationMs: Long,
         val isVideo: Boolean,
-        val shareCount: Int
+        val shareCount: Int,
+        val suggestion: AsrClient.FolderSuggestion? = null
     )
 
     private val items = ArrayList<TaskItem>()
@@ -888,12 +890,15 @@ class SettingsActivity : AppCompatActivity() {
                 val check = v.findViewById<CheckBox>(R.id.item_check)
                 val play = v.findViewById<TextView>(R.id.item_play)
                 val open = v.findViewById<TextView>(R.id.item_open)
+                val suggestionView = v.findViewById<TextView>(R.id.item_suggestion)
+                val suggestion = item.suggestion
                 if (asrSelectMode) {
                     // 多选态：行首复选框，行内操作按钮让位（点行=勾选/取消）
                     check.visibility = View.VISIBLE
                     check.isChecked = item.id in asrSelected
                     play.visibility = View.GONE
                     open.visibility = View.GONE
+                    suggestionView.visibility = View.GONE
                 } else {
                     check.visibility = View.GONE
                     play.visibility = View.VISIBLE
@@ -901,6 +906,19 @@ class SettingsActivity : AppCompatActivity() {
                     play.text = if (playingTaskId == item.id) "⏸" else "▶"
                     play.setOnClickListener { togglePlay(item) }
                     open.setOnClickListener { openTask(item) }
+                    if (suggestion?.state == "ready" && suggestion.top != null
+                        && item.status == "SUCCEEDED") {
+                        suggestionView.text = SmartFiling.chip(
+                            SmartFiling.Target(suggestion.top.kind, suggestion.top.folderId,
+                                suggestion.top.name, suggestion.top.confidence,
+                                suggestion.top.reason)
+                        )
+                        suggestionView.visibility = View.VISIBLE
+                        suggestionView.setOnClickListener { showSuggestionDialog(item) }
+                    } else {
+                        suggestionView.visibility = View.GONE
+                        suggestionView.setOnClickListener(null)
+                    }
                 }
                 return v
             }
@@ -921,13 +939,16 @@ class SettingsActivity : AppCompatActivity() {
                 .setItems(arrayOf(
                     getString(R.string.asr_item_result),
                     getString(R.string.folder_add_action),
+                    getString(R.string.asr_btn_copy_to),
                     getString(R.string.folder_select_mode),
                     getString(R.string.asr_delete_ok))) { _, which ->
                     when (which) {
                         0 -> openTask(item)
                         1 -> showAddToFolderDialog("task", item.id, item.name)
-                        2 -> enterAsrSelection()
-                        3 -> confirmDelete(item)
+                        2 -> FolderAddFlow.copyToBatch(this,
+                            listOf("task" to item.id)) { loadTasks() }
+                        3 -> enterAsrSelection()
+                        4 -> confirmDelete(item)
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -937,6 +958,9 @@ class SettingsActivity : AppCompatActivity() {
         binding.asrFolderEntry.setOnClickListener {
             startActivity(Intent(this, FolderActivity::class.java))
         }
+        binding.asrSmartEntry.setOnClickListener {
+            startActivity(Intent(this, SmartArchiveActivity::class.java))
+        }
         binding.asrSelDone.setOnClickListener { exitAsrSelection() }
         binding.asrSelMove.setOnClickListener {
             if (asrSelected.isEmpty()) {
@@ -945,6 +969,18 @@ class SettingsActivity : AppCompatActivity() {
             }
             val payload = items.filter { it.id in asrSelected }.map { "task" to it.id }
             showBatchAddDialog(payload)
+        }
+        binding.asrSelCopyTo.setOnClickListener {
+            if (asrSelected.isEmpty()) {
+                Toast.makeText(this, R.string.folder_select_empty, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val payload = items.filter { it.id in asrSelected }.map { "task" to it.id }
+            FolderAddFlow.copyToBatch(this, payload, onDone = {
+                exitAsrSelection()
+                exitWxSelection()
+                loadTasks()
+            })
         }
         binding.asrSelCopy.setOnClickListener { batchCopyTranscripts(share = false) }
         binding.asrSelShare.setOnClickListener { batchCopyTranscripts(share = true) }
@@ -1107,14 +1143,17 @@ class SettingsActivity : AppCompatActivity() {
                     getString(R.string.wxchat_item_open),
                     getString(R.string.wxchat_item_copy),
                     getString(R.string.folder_add_action),
+                    getString(R.string.asr_btn_copy_to),
                     getString(R.string.folder_select_mode),
                     getString(R.string.asr_delete_ok))) { _, which ->
                     when (which) {
                         0 -> openWxShare(item)
                         1 -> copyWxLink(item)
                         2 -> showAddToFolderDialog("wxchat", item.shareId, item.title)
-                        3 -> enterWxSelection()
-                        4 -> confirmDeleteWxShare(item)
+                        3 -> FolderAddFlow.copyToBatch(this,
+                            listOf("wxchat" to item.shareId)) { loadWxShares() }
+                        4 -> enterWxSelection()
+                        5 -> confirmDeleteWxShare(item)
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -1132,6 +1171,18 @@ class SettingsActivity : AppCompatActivity() {
             }
             val payload = wxShares.filter { it.shareId in wxSelected }.map { "wxchat" to it.shareId }
             showBatchAddDialog(payload)
+        }
+        binding.wxchatSelCopyTo.setOnClickListener {
+            if (wxSelected.isEmpty()) {
+                Toast.makeText(this, R.string.folder_select_empty, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val payload = wxShares.filter { it.shareId in wxSelected }.map { "wxchat" to it.shareId }
+            FolderAddFlow.copyToBatch(this, payload, onDone = {
+                exitAsrSelection()
+                exitWxSelection()
+                loadWxShares()
+            })
         }
         binding.wxchatSearchInput.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -1648,7 +1699,9 @@ class SettingsActivity : AppCompatActivity() {
                             createdAt = o.optLong("created_at"),
                             durationMs = o.optLong("duration_ms"),
                             isVideo = o.optBoolean("is_video"),
-                            shareCount = o.optInt("share_count", 0)
+                            shareCount = o.optInt("share_count", 0),
+                            suggestion = AsrClient.parseFolderSuggestion(
+                                o.optJSONObject("folder_suggestion"))
                         )
                     )
                 }
@@ -1665,6 +1718,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     taskAdapter.notifyDataSetChanged()
                     renderAsrEmpty()
+                    renderSmartEntry()
                 }
                 asrLoaded = true
             } catch (e: AsrAuthException) {
@@ -1675,6 +1729,103 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }.start()
+    }
+
+    /** 列表顶部「智能归档」入口的计数：当前根列表里带 ready 建议的录音条数。 */
+    private fun renderSmartEntry() {
+        val n = items.count { it.suggestion?.state == "ready" && it.suggestion.top != null }
+        binding.asrSmartEntryText.text =
+            if (n > 0) getString(R.string.smart_entry_fmt, n)
+            else getString(R.string.smart_entry_none)
+    }
+
+    /** 列表 chip 点击：展示 top1 建议与理由，可一键追加/查看全部候选/忽略。 */
+    private fun showSuggestionDialog(item: TaskItem) {
+        val top = item.suggestion?.top ?: return
+        val target = SmartFiling.Target(top.kind, top.folderId, top.name,
+            top.confidence, top.reason)
+        val message = buildString {
+            append(SmartFiling.chip(target))
+            if (target.reason.isNotBlank()) {
+                append("\n")
+                append(getString(R.string.smart_reason, target.reason))
+            }
+            append("\n\n")
+            append(getString(R.string.smart_dialog_hint))
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(R.string.smart_suggestion_title)
+            .setMessage(message)
+            .setNegativeButton(R.string.smart_ignore_one) { _, _ ->
+                Thread {
+                    runCatching { AsrClient.dismissFolderSuggestion(this, item.id) }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(this, R.string.smart_ignored_one, Toast.LENGTH_SHORT).show()
+                            loadTasks()
+                        }
+                    }
+                }.start()
+            }
+            .setNeutralButton(R.string.smart_btn_candidates) { _, _ ->
+                startActivity(Intent(this, SmartArchiveActivity::class.java)
+                    .putExtra(SmartArchiveActivity.EXTRA_FOCUS_TASK, item.id))
+            }
+            .setPositiveButton(
+                getString(if (target.kind == "new") R.string.smart_btn_append_new
+                          else R.string.smart_btn_append, target.name)
+            ) { _, _ ->
+                if (target.kind == "new") promptNewFolderAndAppend(item, target)
+                else FolderAddFlow.moveTo(this, target.folderId, target.name,
+                    listOf("task" to item.id), copy = true) { loadTasks() }
+            }
+        builder.show()
+    }
+
+    /** 建议新建夹：夹名可编辑；同名夹已存在则复用，避免重复建夹。 */
+    private fun promptNewFolderAndAppend(item: TaskItem, target: SmartFiling.Target) {
+        val input = EditText(this).apply {
+            hint = getString(R.string.smart_new_folder_hint)
+            setText(target.name)
+            setSelection(text.length)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.smart_new_folder_title)
+            .setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val name = SmartFiling.normalizeFolderName(input.text.toString())
+                if (name == null) {
+                    Toast.makeText(this, R.string.smart_new_folder_name_required,
+                        Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                Thread {
+                    try {
+                        val folders = AsrClient.listFolders(this)
+                        val existing = folders.firstOrNull {
+                            it.name.equals(name, ignoreCase = true)
+                        }
+                        val fid = existing?.folderId ?: AsrClient.createFolder(this, name)
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            FolderAddFlow.moveTo(this, fid, name,
+                                listOf("task" to item.id), copy = true) { loadTasks() }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(this,
+                                    getString(R.string.asr_failed_prefix) +
+                                        (e.message ?: e.toString()),
+                                    Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }.start()
+            }
+            .show()
     }
 
     /** 点击条目：播放/暂停对应录音（语音消息式）。 */

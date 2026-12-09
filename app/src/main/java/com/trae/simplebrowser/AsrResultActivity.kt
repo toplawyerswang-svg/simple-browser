@@ -127,6 +127,7 @@ class AsrResultActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.asr_btn_copy).setOnClickListener { copyOrShare(share = false) }
         findViewById<Button>(R.id.asr_btn_move_folder).setOnClickListener { moveToFolder() }
+        findViewById<Button>(R.id.asr_btn_copy_to).setOnClickListener { copyToFolder() }
         findViewById<Button>(R.id.asr_btn_share).setOnClickListener { copyOrShare(share = true) }
         findViewById<Button>(R.id.asr_btn_share_link).setOnClickListener { shareLink() }
         // 字号调节（F-53）：A- / A+ 即点即生效，偏好持久化
@@ -804,6 +805,16 @@ class AsrResultActivity : AppCompatActivity() {
             return
         }
         FolderAddFlow.moveSingle(this, "task", tid, displayName)
+    }
+
+    /** 拷贝到（可一次多选多个夹，保留原有归属）。 */
+    private fun copyToFolder() {
+        val tid = taskId
+        if (tid.isNullOrEmpty()) {
+            Toast.makeText(this, R.string.asr_move_folder_no_task, Toast.LENGTH_SHORT).show()
+            return
+        }
+        FolderAddFlow.copyToBatch(this, listOf("task" to tid))
     }
 
     private fun buildPlainFullText(): String =
