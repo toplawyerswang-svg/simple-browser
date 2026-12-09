@@ -600,6 +600,7 @@ class SettingsActivity : AppCompatActivity() {
                 binding.pageDownloads.visibility = if (tab.position == 1) View.VISIBLE else View.GONE
                 binding.pageAsr.visibility = if (tab.position == 2) View.VISIBLE else View.GONE
                 binding.pageWxchat.visibility = if (tab.position == 3) View.VISIBLE else View.GONE
+                if (tab.position == 0) renderAutoAsr()
                 if (tab.position == 1) startDownloadProgressPolling()
                 if (tab.position == 2) {
                     renderAutoAsr()
@@ -694,7 +695,14 @@ class SettingsActivity : AppCompatActivity() {
         }
         if (AppPrefs.getAsrToken(this).isEmpty()) {
             revertAutoAsrSwitch()
-            Toast.makeText(this, R.string.auto_asr_status_no_token, Toast.LENGTH_LONG).show()
+            AlertDialog.Builder(this)
+                .setTitle(R.string.auto_asr_title)
+                .setMessage(R.string.auto_asr_need_token_msg)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.auto_asr_go_token) { _, _ ->
+                    binding.settingsTabs.getTabAt(TAB_ASR)?.select()
+                }
+                .show()
             return
         }
         seedAutoAsrDirsIfNeeded()

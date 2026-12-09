@@ -225,6 +225,9 @@
 
     <!-- 自动转写新录音（F-57） -->
     <string name="auto_asr_title">自动转写新录音</string>
+    <string name="auto_asr_section_title">录音自动转写</string>
+    <string name="auto_asr_go_token">去输入令牌</string>
+    <string name="auto_asr_need_token_msg">请先在「音视频识别」页输入访问令牌，再回来开启自动转写。</string>
     <string name="auto_asr_status_off">未开启</string>
     <string name="auto_asr_status_no_perm">需要「所有文件访问」权限才能自动发现录音</string>
     <string name="auto_asr_status_no_token">需要先输入识别令牌</string>
