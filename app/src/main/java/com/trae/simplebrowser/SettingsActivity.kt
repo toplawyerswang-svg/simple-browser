@@ -814,6 +814,8 @@ class SettingsActivity : AppCompatActivity() {
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.auto_asr_reset_action) { _, _ ->
                 AutoAsrSeenStore.reset(this)
+                // 同时把基线刷新到现在：索引清空后旧录音不应被当成新文件重转（与文案承诺一致）
+                AppPrefs.setAutoAsrEnabledAt(this, System.currentTimeMillis())
                 AppPrefs.setAutoAsrDoneCount(this, 0)
                 renderAutoAsr()
                 Toast.makeText(this, R.string.auto_asr_reset_done, Toast.LENGTH_SHORT).show()

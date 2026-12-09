@@ -59,6 +59,8 @@ class AutoAsrService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // 先读累计数再发前台通知：否则启动瞬间的通知永远显示 0 条（后续只有新任务成功才刷新）
+        processedCount = AppPrefs.getAutoAsrDoneCount(this)
         ensureChannels()
         startForegroundCompat()
         running = true
@@ -69,7 +71,6 @@ class AutoAsrService : Service() {
         if (AppPrefs.getAutoAsrEnabledAt(this) <= 0L) {
             AppPrefs.setAutoAsrEnabledAt(this, System.currentTimeMillis())
         }
-        processedCount = AppPrefs.getAutoAsrDoneCount(this)
         alive = true
         startScanner()
         startProcessor()
