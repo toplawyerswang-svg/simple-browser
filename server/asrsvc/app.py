@@ -3492,7 +3492,12 @@ def folder_add_item(fid):
         return jsonify(error=err), 404
     items = fd.get("items") or []
     if any(it.get("kind") == kind and str(it.get("ref")) == ref for it in items):
-        return jsonify(added=False, message="已在该文件夹中")
+        # move 语义下“移入已在的目标夹”仍应把其他夹的重复归属收敛掉；
+        # copy 语义保持原样（已在该夹即无事可做）。
+        moved_from = [] if is_copy else _detach_from_other_folders(
+            user, fd["folder_id"], kind, ref)
+        return jsonify(added=False, message="已在该文件夹中",
+                       item_count=len(items), moved_from=moved_from)
     if len(items) >= FOLDER_MAX_ITEMS:
         return jsonify(error="单个文件夹最多%d条" % FOLDER_MAX_ITEMS), 400
     # move 语义：一条记录只归属一个文件夹，先从其他夹移出；copy 语义保留多夹归属
@@ -3555,6 +3560,11 @@ def folder_add_items_batch(fid):
         ref = str(it.get("ref") or "").strip()
         key = (kind, ref)
         if key in seen:
+            # move 语义：即使已在目标夹，也要从其他夹移出（一条记录只归属一个夹）；
+            # copy 语义：已在目标夹直接跳过，保留其他夹归属。
+            if not is_copy:
+                moved_cnt += len(_detach_from_other_folders(
+                    user, fd["folder_id"], kind, ref))
             skipped += 1
             continue
         err = _member_owned(kind, ref, user)

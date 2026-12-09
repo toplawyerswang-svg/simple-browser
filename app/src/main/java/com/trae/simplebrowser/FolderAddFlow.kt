@@ -71,12 +71,13 @@ object FolderAddFlow {
         }.start()
     }
 
-    /** 多选目标夹弹窗：勾选 2~3 个夹后一次追加；行显示容量与研究部徽标。 */
+    /** 多选目标夹弹窗（支持关键词搜索；勾选状态跨搜索结果保留）。 */
     private fun showCopyPicker(activity: AppCompatActivity,
                                folders: List<AsrClient.FolderInfo>,
                                title: String,
                                payload: List<Pair<String, String>>,
                                onDone: () -> Unit, settle: () -> Unit) {
+        val rowH = dp(activity, 52)
         var dialog: AlertDialog? = null
         val selected = LinkedHashSet<String>()
         val root = LinearLayout(activity).apply {
@@ -84,36 +85,94 @@ object FolderAddFlow {
             setPadding(dp(activity, 20), dp(activity, 4), dp(activity, 20), dp(activity, 2))
         }
         val listBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        if (folders.isEmpty()) {
-            listBox.addView(TextView(activity).apply {
-                text = activity.getString(R.string.folder_copy_no_folders)
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setTextColor(secondaryColor(activity))
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 96)))
-        } else {
-            folders.forEach { f ->
-                val label = buildString {
-                    append(f.name)
-                    append("（").append(f.itemCount).append("/50）")
-                    if (f.yj != null) append(" · 研究部")
-                }
-                listBox.addView(CheckBox(activity).apply {
-                    text = label
-                    textSize = 14f
-                    setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6))
-                    setOnCheckedChangeListener { _, checked ->
-                        if (checked) selected.add(f.folderId) else selected.remove(f.folderId)
-                        dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.text =
-                            activity.getString(R.string.folder_copy_to_selected, selected.size)
-                    }
-                })
+        val scroller = ScrollView(activity).apply { addView(listBox); isFillViewport = false }
+        val hasFolders = folders.isNotEmpty()
+
+        // F-52 同款动态高度：内容高 / 静态上限 / 键盘弹出后的可用高三者取小
+        var contentH = 0
+        var capH = 0
+        fun applyListHeight() {
+            if (contentH <= 0) return
+            val lp = scroller.layoutParams as? LinearLayout.LayoutParams ?: return
+            var avail = Int.MAX_VALUE
+            val decor = dialog?.window?.decorView
+            if (decor != null && decor.height > 0 && root.height > 0) {
+                val others = root.height - (lp.height ?: 0)
+                val panel = decor.findViewById<View>(androidx.appcompat.R.id.parentPanel)
+                val chrome = panel?.let { it.height - root.height }?.takeIf { it > 0 }
+                    ?: dp(activity, 150)
+                avail = (decor.height - chrome - others).coerceAtLeast(dp(activity, 120))
+            }
+            val target = minOf(contentH, capH, avail)
+            if (lp.height != target) {
+                lp.height = target
+                scroller.requestLayout()
             }
         }
-        val scroller = ScrollView(activity).apply { addView(listBox); isFillViewport = false }
+
+        fun rowLabel(f: AsrClient.FolderInfo): String = buildString {
+            append(f.name)
+            append("（").append(f.itemCount).append("/50）")
+            if (f.yj != null) append(" · 研究部")
+        }
+
+        fun render(query: String) {
+            val matched = FolderPicker.filter(folders, query) { it.name }
+            listBox.removeAllViews()
+            if (matched.isEmpty()) {
+                listBox.addView(TextView(activity).apply {
+                    text = activity.getString(
+                        if (hasFolders) R.string.folder_search_no_match
+                        else R.string.folder_copy_no_folders)
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(secondaryColor(activity))
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 96)))
+            } else {
+                matched.forEach { f ->
+                    listBox.addView(CheckBox(activity).apply {
+                        text = rowLabel(f)
+                        textSize = 14f
+                        isChecked = f.folderId in selected
+                        setPadding(dp(activity, 4), dp(activity, 6), dp(activity, 4), dp(activity, 6))
+                        setOnCheckedChangeListener { _, checked ->
+                            if (checked) selected.add(f.folderId) else selected.remove(f.folderId)
+                            dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.text =
+                                activity.getString(R.string.folder_copy_to_selected, selected.size)
+                        }
+                    }, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, rowH))
+                }
+            }
+            contentH = if (matched.isEmpty()) dp(activity, 96) else matched.size * rowH
+            capH = minOf(dp(activity, 340),
+                activity.resources.displayMetrics.heightPixels - dp(activity, 430))
+                .coerceAtLeast(dp(activity, 120))
+            applyListHeight()
+        }
+
+        if (hasFolders) {
+            val search = EditText(activity).apply {
+                hint = activity.getString(R.string.folder_search_hint)
+                setSingleLine(true)
+                textSize = 14f
+                inputType = InputType.TYPE_CLASS_TEXT
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                setPadding(dp(activity, 4), dp(activity, 8), dp(activity, 4), dp(activity, 8))
+            }
+            search.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) =
+                    render(s?.toString().orEmpty())
+            })
+            root.addView(search, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
         root.addView(scroller, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            minOf(dp(activity, 340), maxOf(dp(activity, 96), folders.size * dp(activity, 52)))))
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(activity, 0)))
+
         dialog = AlertDialog.Builder(activity)
             .setTitle(title)
             .setView(root)
@@ -122,9 +181,15 @@ object FolderAddFlow {
             .create()
         dialog.setOnShowListener {
             dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = folders.isNotEmpty()
+            dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = hasFolders
         }
         dialog.show()
+        if (hasFolders) {
+            render("")
+            dialog.window?.decorView?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                applyListHeight()
+            }
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
             if (selected.isEmpty()) {
                 Toast.makeText(activity, R.string.folder_copy_select_empty, Toast.LENGTH_SHORT).show()

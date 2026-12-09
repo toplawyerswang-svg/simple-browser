@@ -229,6 +229,15 @@ def main():
     f2 = json.loads((root / "data" / (F2 + ".folder.json")).read_text(encoding="utf-8"))
     check("copy keeps first membership", any(i.get("ref") == "tid-filed" for i in f1["items"]))
     check("copy adds second membership", any(i.get("ref") == "tid-filed" for i in f2["items"]))
+    # 已在目标夹（F2）时再 move：仍应把 F1 的重复归属收敛掉，F2 保留
+    r = c.post("/api/asr/folders/%s/items/batch" % F2, headers=hdr,
+               json={"items": [{"kind": "task", "ref": "tid-filed"}]})
+    f1 = json.loads((root / "data" / (F1 + ".folder.json")).read_text(encoding="utf-8"))
+    f2 = json.loads((root / "data" / (F2 + ".folder.json")).read_text(encoding="utf-8"))
+    check("move to existing target detaches others",
+          not any(i.get("ref") == "tid-filed" for i in f1["items"]))
+    check("move to existing target keeps target",
+          any(i.get("ref") == "tid-filed" for i in f2["items"]))
     r = c.post("/api/asr/folders/%s/items/batch" % F3, headers=hdr,
                json={"items": [{"kind": "task", "ref": "tid-filed"}]})
     f1 = json.loads((root / "data" / (F1 + ".folder.json")).read_text(encoding="utf-8"))
@@ -239,7 +248,7 @@ def main():
     check("move adds target", any(i.get("ref") == "tid-filed" for i in f3["items"]))
 
     shutil.rmtree(root, ignore_errors=True)
-    total = 29
+    total = 31
     print("\n%d checks, %d failed" % (total, len(fails)))
     if fails:
         sys.exit(1)
