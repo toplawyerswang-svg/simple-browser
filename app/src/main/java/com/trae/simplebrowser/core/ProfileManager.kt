@@ -21,8 +21,8 @@ object ProfileManager {
 
     private const val NAMED_PREFIX = "identity"
 
-    /** 身份序号上限（徽标只显示一位数字，实际场景 2 个账号已足够） */
-    const val MAX_IDENTITY_INDEX = 4
+    /** 身份序号上限（每个身份是一套独立 WebView Profile，占存储与内存；10 个足够覆盖多账号场景） */
+    const val MAX_IDENTITY_INDEX = 10
 
     fun isSupported(): Boolean = runCatching {
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)

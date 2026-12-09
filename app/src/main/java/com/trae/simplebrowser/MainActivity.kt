@@ -351,6 +351,12 @@ class MainActivity : AppCompatActivity() {
             2 -> R.color.identity_2
             3 -> R.color.identity_3
             4 -> R.color.identity_4
+            5 -> R.color.identity_5
+            6 -> R.color.identity_6
+            7 -> R.color.identity_7
+            8 -> R.color.identity_8
+            9 -> R.color.identity_9
+            10 -> R.color.identity_10
             else -> R.color.identity_1
         }
     )
@@ -455,9 +461,12 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
+        // 10 个身份时行数较多，套 ScrollView 防止小屏弹窗超出屏幕被裁切
+        val scroller = android.widget.ScrollView(this).apply { addView(container) }
+
         dialogRef = AlertDialog.Builder(this)
             .setTitle(getString(R.string.identity_dialog_title))
-            .setView(container)
+            .setView(scroller)
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
