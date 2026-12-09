@@ -8,8 +8,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
@@ -30,6 +32,8 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import android.text.InputType
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -62,9 +66,16 @@ class SettingsActivity : AppCompatActivity() {
         /** 跳转时直接选中的标签：MainActivity 菜单「下载内容」用 */
         const val EXTRA_INITIAL_TAB = "extra_initial_tab"
         const val TAB_DOWNLOADS = 1
+        const val TAB_ASR = 2
     }
 
     private val downloadStore by lazy { DownloadStoreFile(this) }
+
+    // ---------- 自动转写新录音（F-57） ----------
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private var autoAsrToggling = false
+    private var pendingAutoAsrEnable = false
 
     // ---------- 下载管理批量选择状态 ----------
     private var selectionMode = false
@@ -195,6 +206,7 @@ class SettingsActivity : AppCompatActivity() {
         setupUpdateCheck()
         setupTabs()
         setupAsrManage()
+        setupAutoAsr()
         setupWxChatManage()
         setupDownloadManage()
 
@@ -215,6 +227,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshAdBlockStatus()
+        refreshAutoAsrAfterResume()
         // 从资料夹页返回时刷新可见页签：夹内移出/添加都会改变根目录内容
         when (binding.settingsTabs.selectedTabPosition) {
             1 -> {
@@ -589,6 +602,7 @@ class SettingsActivity : AppCompatActivity() {
                 binding.pageWxchat.visibility = if (tab.position == 3) View.VISIBLE else View.GONE
                 if (tab.position == 1) startDownloadProgressPolling()
                 if (tab.position == 2) {
+                    renderAutoAsr()
                     refreshAsrPanel()
                     if (!asrLoaded) loadTasks()
                 }
@@ -607,6 +621,214 @@ class SettingsActivity : AppCompatActivity() {
                 if (tab.position == 3) loadWxShares()
             }
         })
+    }
+
+    // ---------- 自动转写新录音（F-57）：开关、权限引导、监听目录 ----------
+
+    private fun setupAutoAsr() {
+        seedAutoAsrDirsIfNeeded()
+        binding.autoAsrSwitch.isChecked = AppPrefs.isAutoAsrEnabled(this)
+        binding.autoAsrSwitch.setOnCheckedChangeListener { _, checked ->
+            if (autoAsrToggling) return@setOnCheckedChangeListener
+            if (checked) enableAutoAsr() else disableAutoAsr()
+        }
+        binding.autoAsrAddDir.setOnClickListener { showAddAutoAsrDirDialog() }
+        // 长按状态行：清空已处理索引与累计条数（不删录音文件），便于重新来过
+        binding.autoAsrStatus.setOnLongClickListener {
+            confirmResetAutoAsr()
+            true
+        }
+        binding.autoAsrScanNow.setOnClickListener {
+            if (!AppPrefs.isAutoAsrEnabled(this)) {
+                Toast.makeText(this, R.string.auto_asr_need_on, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!AutoAsrAccess.canReadRecordings(this)) {
+                showAllFilesAccessDialog()
+                return@setOnClickListener
+            }
+            val ok = AutoAsrService.scanNow(this)
+            Toast.makeText(
+                this,
+                if (ok) R.string.auto_asr_scan_started else R.string.auto_asr_need_on,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        renderAutoAsr()
+    }
+
+    private fun seedAutoAsrDirsIfNeeded() {
+        // 未授权时读不到目录，先不播种；授权后首次进入/开启时再按实际存在的目录初始化
+        if (AppPrefs.getAutoAsrDirs(this) == null && AutoAsrAccess.canReadRecordings(this)) {
+            AppPrefs.setAutoAsrDirs(this, AutoAsrDirs.initialSelection())
+        }
+    }
+
+    private fun refreshAutoAsrAfterResume() {
+        if (pendingAutoAsrEnable) {
+            if (AutoAsrAccess.canReadRecordings(this)) {
+                pendingAutoAsrEnable = false
+                autoAsrToggling = true
+                binding.autoAsrSwitch.isChecked = true
+                autoAsrToggling = false
+                enableAutoAsr()
+            } else {
+                pendingAutoAsrEnable = false
+            }
+        }
+        renderAutoAsr()
+        // 已开启且已授权时顺带自愈后台服务（设置页属前台时机，启动合法）
+        AutoAsrService.ensureRunning(this)
+        // 服务启动是异步的：稍后再刷一次，状态从「等待后台服务启动」变「运行中」
+        binding.autoAsrStatus.postDelayed({
+            if (!isFinishing && !isDestroyed) renderAutoAsr()
+        }, 900)
+    }
+
+    private fun enableAutoAsr() {
+        if (!AutoAsrAccess.canReadRecordings(this)) {
+            pendingAutoAsrEnable = true
+            revertAutoAsrSwitch()
+            showAllFilesAccessDialog()
+            return
+        }
+        if (AppPrefs.getAsrToken(this).isEmpty()) {
+            revertAutoAsrSwitch()
+            Toast.makeText(this, R.string.auto_asr_status_no_token, Toast.LENGTH_LONG).show()
+            return
+        }
+        seedAutoAsrDirsIfNeeded()
+        requestNotificationPermissionIfNeeded()
+        // 重新开启 = 新的基线：此前的录音不自动补转，避免一次灌入历史通话
+        AppPrefs.setAutoAsrEnabledAt(this, System.currentTimeMillis())
+        AppPrefs.setAutoAsrEnabled(this, true)
+        AutoAsrService.start(this)
+        // 服务启动是异步的，稍后再刷一次状态（从「等待启动」变「运行中」）
+        binding.autoAsrStatus.postDelayed({ if (!isFinishing) renderAutoAsr() }, 800)
+        renderAutoAsr()
+        Toast.makeText(this, R.string.auto_asr_toast_on, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun disableAutoAsr() {
+        AppPrefs.setAutoAsrEnabled(this, false)
+        AutoAsrService.stop(this)
+        renderAutoAsr()
+        Toast.makeText(this, R.string.auto_asr_toast_off, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun revertAutoAsrSwitch() {
+        autoAsrToggling = true
+        binding.autoAsrSwitch.isChecked = false
+        autoAsrToggling = false
+    }
+
+    private fun renderAutoAsr() {
+        val access = AutoAsrAccess.canReadRecordings(this)
+        val enabled = AppPrefs.isAutoAsrEnabled(this)
+        val dirs = AppPrefs.getAutoAsrDirs(this).orEmpty()
+        val done = AppPrefs.getAutoAsrDoneCount(this)
+        binding.autoAsrStatus.text = when {
+            !access -> getString(R.string.auto_asr_status_no_perm)
+            !enabled -> getString(R.string.auto_asr_status_off)
+            AppPrefs.getAsrToken(this).isEmpty() -> getString(R.string.auto_asr_status_no_token)
+            AutoAsrService.running ->
+                getString(R.string.auto_asr_status_running_fmt, done, dirs.size)
+            else -> getString(R.string.auto_asr_status_waiting_fmt, done)
+        }
+        renderAutoAsrDirs(dirs)
+    }
+
+    private fun renderAutoAsrDirs(dirs: List<String>) {
+        val container = binding.autoAsrDirList
+        container.removeAllViews()
+        if (dirs.isEmpty()) {
+            container.addView(TextView(this).apply {
+                text = getString(R.string.auto_asr_dirs_empty)
+                textSize = 12f
+                setTextColor(0xFF8A8A8A.toInt())
+                setPadding(0, dp2(2), 0, dp2(2))
+            })
+            return
+        }
+        for (path in dirs) {
+            container.addView(CheckBox(this).apply {
+                text = path
+                isChecked = true
+                textSize = 12f
+                setTextColor(0xFF212121.toInt())
+                setPadding(0, dp2(1), 0, dp2(1))
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) return@setOnCheckedChangeListener
+                    val next = AppPrefs.getAutoAsrDirs(this@SettingsActivity).orEmpty()
+                        .filter { it != path }
+                    AppPrefs.setAutoAsrDirs(this@SettingsActivity, next)
+                    // 行会被移除，渲染放到下一轮消息，避免在自身回调里销毁视图
+                    binding.autoAsrDirList.post { renderAutoAsr() }
+                }
+            })
+        }
+    }
+
+    private fun showAddAutoAsrDirDialog() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.auto_asr_add_dir_hint)
+            setText(Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0")
+            setSelection(text.length)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(dp2(20), dp2(4), dp2(20), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.auto_asr_add_dir_title)
+            .setView(container)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val path = input.text.toString().trim().trimEnd('/')
+                if (path.isEmpty() || !File(path).isDirectory) {
+                    Toast.makeText(this, R.string.auto_asr_dir_invalid, Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val current = AppPrefs.getAutoAsrDirs(this).orEmpty()
+                val next = com.trae.simplebrowser.core.AutoAsrRules
+                    .dedupeNestedDirs(current + path)
+                AppPrefs.setAutoAsrDirs(this, next)
+                renderAutoAsr()
+            }
+            .show()
+    }
+
+    private fun confirmResetAutoAsr() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.auto_asr_reset_title)
+            .setMessage(R.string.auto_asr_reset_msg)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.auto_asr_reset_action) { _, _ ->
+                AutoAsrSeenStore.reset(this)
+                AppPrefs.setAutoAsrDoneCount(this, 0)
+                renderAutoAsr()
+                Toast.makeText(this, R.string.auto_asr_reset_done, Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showAllFilesAccessDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.auto_asr_perm_title)
+            .setMessage(R.string.auto_asr_perm_msg)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.auto_asr_perm_go) { _, _ ->
+                AutoAsrAccess.openAllFilesAccess(this)
+            }
+            .show()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED) return
+        notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }
 
     // ---------- 下载进度轮询：直链下载进行中每秒重渲染，进度条/百分比动起来 ----------
@@ -1422,6 +1644,8 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
+                    // 列表刷新时同步刷新自动转写状态（服务处理完新录音后计数/运行态可能已变）
+                    renderAutoAsr()
                     items.clear()
                     items.addAll(parsed)
                     if (asrSelectMode) {

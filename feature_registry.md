@@ -748,3 +748,15 @@
 | 测试 | assembleRelease 构建过；JVM 全量 258 例绿（本次未新增用例：改动为常量/资源/布局，纯逻辑无变化） |
 | 发布（v1.26.11/85） | **已发布 soft 条目2**（2026-12-09 常设授权自动发布）：文件 `a1393053-81e0-42a5-aa92-2b842a90457f.apk`，6360280 字节，sha256 `f05e097c45d6…`；公网 latest=**85/1.26.11** 令牌下载 200 字节与 sha256 双验一致；回滚 SQL `/root/shareware-rollback-20261209-v1.26.11.sql`（旧包 84/1.26.10 `5cb3fbcb-….apk` 留盘）|
 | 未验证项 | **设备离线（USB 无设备、vivo 无线不通、本机无模拟器镜像），未真机验证**：连续新建身份 5~10、两位数徽标显示、10 行弹窗滚动与底部「最多支持 10 个身份」提示。补验路径：手机 APP「版本更新」升 85 → 地址栏身份徽标 → 连续点「＋新建身份」至 10 → 徽标应显示 10 且颜色为靛蓝，弹窗滚到底应见上限提示。异常反馈回滚 84 |
+
+### F-57 录音自动转写：录音机落盘即自动识别（2026-12-09，v1.27.0/86）
+
+| 项 | 内容 |
+|---|---|
+| 需求 | 用户：每次打完电话/微信语音都要手动选择音频分享给轻舟，希望录音后自动识别；理想是轻舟直接给通话/微信通话录音 |
+| 可行性结论 | **第三方 App 直接录制通话/微信语音不可行**（Android 10+ VOICE_CALL 仅系统应用可用；微信通话为 voice-communication 流，MediaProjection 播放采集拿不到）。现实路径=系统「录音机」已自动录音。真机取证（FCP-AN10 / Android 17）：电话录音与微信应用通话录音都在 `/sdcard/Sounds/CallRecord/`（9707 条 m4a，命名 `通话-联系人-时间.m4a` / `微信-联系人-时间.m4a`）；手动录音在 `/sdcard/Sounds/录音机-*.m4a` |
+| 实现 | ①`MANAGE_EXTERNAL_STORAGE`（所有文件访问）+ `RECEIVE_BOOT_COMPLETED`；②新增 dataSync 前台服务 `AutoAsrService`：每 3 秒查监听目录 mtime 签名，变化才全量扫描（跳过 `.backup` 等隐藏目录），新文件静置 8 秒且大小/mtime 不变才上传；③复用 `AsrShareFlow.processAuto` → `processOne` 的拷贝/MD5 去重/上传/轮询链路，不经过 AsrProcessingService 门禁，**手动分享链路零改动**；④索引 `filesDir/auto_asr_seen.tsv`（path\|size\|mtime，上限 2000），失败最多 3 次、间隔 ≥5 分钟；⑤令牌失效暂停并提示，补令牌后自动续跑；⑥开机/应用更新恢复服务（BOOT_COMPLETED / MY_PACKAGE_REPLACED），打开轻舟时自愈；⑦设置页「音视频识别」新增卡片：开关/权限引导/目录列表/立即扫描/长按状态重置统计；结果通知直达 `AsrResultActivity`；自动进度通知用独立 ID 2105，不占用手动批次的 2001 |
+| 关键文件 | `core/AutoAsrRules.kt`（纯逻辑）、`AutoAsrService.kt`、`AutoAsrSeenStore.kt`、`AutoAsrDirs.kt`、`AutoAsrBootReceiver.kt`、`AsrShareFlow.processAuto`、`AppPrefs`、`SettingsActivity`/`activity_settings.xml`/`strings.xml`、`AndroidManifest.xml`；单测 `AutoAsrRulesTest`（10 例） |
+| 真机验证 | ①**真实 CallRecord 大目录**（9707 文件）：推 70KB TTS m4a → 15 秒内被发现、25 秒内完成，通知「转写完成：zz-autoasr-test.m4a」→ 点通知直达结果页，正文 "This is a test recording..."、时长/区分说话人/起止时间齐全；②服务前台常驻（foregroundId=2101、dataSync）；③覆盖安装 `MY_PACKAGE_REPLACED` 真实拉起服务；④**手动分享回归**：SEND（`EXTRA_STREAM` file://）→ 选项弹窗 → 上传 → 「转写完成：autoshare-test.m4a」，原链路无回归；⑤重复文件命中 MD5 去重（第二次不再重复上传，仅本地计数+1）；⑥测试录音文件与两条测试任务全部删除、统计重置为 0；⑦JVM 全量 **269 例绿**；⑧`logcat -b crash` 当日无本应用记录 |
+| 发布（v1.27.0/86） | **已发布 soft 条目2**（2026-12-09 常设授权自动发布）：文件 `260f6a23-96fc-4959-9fc2-f59da35523d2.apk`，6396740 字节，sha256 `66c59d30b76e…`；公网 latest=**86/1.27.0**，页面 200，口令解锁→令牌下载 200、字节与 sha256 双验一致；回滚 SQL `/root/shareware-rollback-20261209-v1.27.0.sql`（旧包 85/1.26.11 `a1393053-….apk` 留盘）。验收机已 `install -r` 同体安装 |
+| 未验证项 | ①**真实电话/微信通话落盘后的自动转写**：等价链路已用真实目录文件实证，仍待用户真打一通做最终落点确认；②真实重启后的 BOOT_COMPLETED 恢复（adb 无法伪造系统保护广播，`MY_PACKAGE_REPLACED` 已验证）；③华为「应用启动管理」未加白名单时的长时后台存活。补验路径：接打一通短电话/微信语音 → 约 30 秒内应收到「自动转写完成」通知，设置页「音视频识别」出现该录音任务 |

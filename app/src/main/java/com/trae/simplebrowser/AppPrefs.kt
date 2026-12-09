@@ -34,6 +34,10 @@ object AppPrefs {
     private const val KEY_DOUYIN_DEFERRED_SUBMIT = "douyin_deferred_submit"
     private const val KEY_DOUYIN_CLIP_SEEN = "douyin_clip_seen"
     private const val KEY_DOUYIN_SNIFF_QUEUE = "douyin_sniff_queue"
+    private const val KEY_AUTO_ASR_ENABLED = "auto_asr_enabled"
+    private const val KEY_AUTO_ASR_DIRS = "auto_asr_dirs"
+    private const val KEY_AUTO_ASR_ENABLED_AT = "auto_asr_enabled_at"
+    private const val KEY_AUTO_ASR_DONE_COUNT = "auto_asr_done_count"
 
     /** 嗅探等待队列（多视频并行提取）：嗅探单飞，余下的排队等自动续跑。 */
     fun getDouyinSniffQueue(context: Context): List<Pair<String, String>> {
@@ -187,6 +191,57 @@ object AppPrefs {
             .remove(KEY_ASR_TOKEN)
             .remove(KEY_ASR_USER)
             .apply()
+    }
+
+    // ---------- 自动转写新录音（F-57） ----------
+
+    fun isAutoAsrEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_ASR_ENABLED, false)
+
+    fun setAutoAsrEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_ASR_ENABLED, enabled).apply()
+    }
+
+    /** 监听目录；null 表示从未配置过（首次进入设置页时按实际存在的候选目录播种）。 */
+    fun getAutoAsrDirs(context: Context): List<String>? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_AUTO_ASR_DIRS)) return null
+        val arr = runCatching { JSONArray(prefs.getString(KEY_AUTO_ASR_DIRS, "[]")) }.getOrNull()
+            ?: return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val path = arr.optString(i)
+            if (path.isNotBlank()) out.add(path)
+        }
+        return out
+    }
+
+    fun setAutoAsrDirs(context: Context, dirs: List<String>) {
+        val arr = JSONArray()
+        for (d in dirs) arr.put(d)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AUTO_ASR_DIRS, arr.toString()).apply()
+    }
+
+    /** 开启时刻：早于该时间的录音一律不自动处理（避免首次开启灌入历史录音）。 */
+    fun getAutoAsrEnabledAt(context: Context): Long =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_AUTO_ASR_ENABLED_AT, 0L)
+
+    fun setAutoAsrEnabledAt(context: Context, ts: Long) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_AUTO_ASR_ENABLED_AT, ts).apply()
+    }
+
+    fun getAutoAsrDoneCount(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_AUTO_ASR_DONE_COUNT, 0)
+
+    fun setAutoAsrDoneCount(context: Context, count: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_AUTO_ASR_DONE_COUNT, count.coerceAtLeast(0)).apply()
     }
 
     /** 上次分享选择的有效期（小时）/可打开次数（0=不限）：录音分享与文件夹分享共用，

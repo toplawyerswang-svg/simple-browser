@@ -28,6 +28,7 @@ MSYS2_ARG_CONV_EXCL="*" java -cp "$CP" org.junit.runner.JUnitCore \
   com.trae.simplebrowser.WxChatTitleTest \
   com.trae.simplebrowser.core.AppUpdateTest \
   com.trae.simplebrowser.core.AsrDupIndexTest \
+  com.trae.simplebrowser.core.AutoAsrRulesTest \
   com.trae.simplebrowser.core.AsrServiceGateTest \
   com.trae.simplebrowser.core.AsrTranscriptsTest \
   com.trae.simplebrowser.core.DouyinLinkTest \

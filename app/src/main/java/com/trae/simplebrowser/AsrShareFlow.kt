@@ -34,6 +34,9 @@ object AsrShareFlow {
     private const val NOTIF_CHANNEL_RESULT = "asr_result"
     const val NOTIF_ID_PROGRESS = 2001
     private const val NOTIF_ID_RESULT = 2002
+    /** 自动转写进度单独一个通知 ID：不得占用 2001（手动批次的 FGS 通知/进度条），
+     *  否则自动任务结束取消时会误删手动批次的进度通知。 */
+    private const val NOTIF_ID_AUTO_PROGRESS = 2105
     private var lastNotifyAt = 0L
     private var lastSuccessName: String? = null
 
@@ -45,6 +48,40 @@ object AsrShareFlow {
 
     /** 处理选项页所在的页面引用：悬浮条与直接展示结果用；页面销毁后由队列兜底。 */
     private var uiRef = WeakReference<MainActivity>(null)
+
+    /** 自动转写单个文件的结果（F-57）：不经过 UI，交由 AutoAsrService 决定通知与索引。 */
+    data class AutoOutcome(
+        val success: Boolean,
+        val taskId: String? = null,
+        val displayName: String? = null,
+        val resultPath: String? = null,
+        val error: String? = null,
+        val authFailed: Boolean = false
+    )
+
+    /** 自动转写入口：复用 processOne 的完整链路（拷贝/去重/上传/轮询/落结果 JSON），
+     *  不触碰 runBatch 与 AsrProcessingService 门禁，手动分享链路行为不变。 */
+    fun processAuto(context: Context, item: MediaItem, opts: AsrClient.Options): AutoOutcome {
+        val appCtx = context.applicationContext
+        if (AppPrefs.getAsrToken(appCtx).isEmpty()) {
+            return AutoOutcome(success = false, authFailed = true, error = "缺少识别令牌")
+        }
+        return try {
+            val s = processOne(appCtx, item, opts, 1, 1, NOTIF_ID_AUTO_PROGRESS)
+            AutoOutcome(success = true, taskId = s.taskId, displayName = s.displayName,
+                resultPath = s.resultFile.absolutePath)
+        } catch (e: AsrAuthException) {
+            AppPrefs.clearAsrAuth(appCtx)
+            AutoOutcome(success = false, authFailed = true, error = e.message)
+        } catch (e: Exception) {
+            Log.e(TAG, "auto asr failed", e)
+            AutoOutcome(success = false, error = e.message ?: e.toString())
+        } finally {
+            runCatching {
+                NotificationManagerCompat.from(appCtx).cancel(NOTIF_ID_AUTO_PROGRESS)
+            }
+        }
+    }
 
     /** MainActivity 是否处于前台（onResume/onPause 维护）。 */
     @Volatile
@@ -253,7 +290,8 @@ object AsrShareFlow {
     }
 
     /** 进度上报：悬浮条必更新；系统通知仅在通知权限开启时发（该权限被拒则静默跳过）。 */
-    private fun report(context: Context, remaining: Int, ordinal: Int, stage: String, pct: Int = -1) {
+    private fun report(context: Context, remaining: Int, ordinal: Int, stage: String, pct: Int = -1,
+                       notifId: Int = NOTIF_ID_PROGRESS) {
         val total = ordinal + remaining - 1
         val label = if (total > 1) {
             context.getString(R.string.asr_pill_batch_fmt, ordinal, total, stage)
@@ -266,15 +304,17 @@ object AsrShareFlow {
                 }
             }
         }
-        postProgress(context, label, pct)
+        postProgress(context, label, pct, notifId)
     }
 
     /** 处理单个文件：拷贝到缓存（顺带算内容 MD5）→ 查去重索引（命中且服务端任务仍成功则
      *  直接复用既有结果，不重复上传转写）→ 未命中才上传建任务 → 轮询至完成并记入索引。失败抛异常。 */
     private fun processOne(context: Context, item: MediaItem, opts: AsrClient.Options,
-                           remaining: Int, ordinal: Int): Success {
+                           remaining: Int, ordinal: Int,
+                           notifId: Int = NOTIF_ID_PROGRESS): Success {
         val appCtx = context.applicationContext
-        report(appCtx, remaining, ordinal, appCtx.getString(R.string.asr_progress_copy))
+        report(appCtx, remaining, ordinal, appCtx.getString(R.string.asr_progress_copy),
+            notifId = notifId)
         val displayName = queryDisplayName(appCtx, item.uri)
         val local = File(appCtx.cacheDir,
             "asr_upload_${System.currentTimeMillis()}${resolveExt(displayName, item.mime)}")
@@ -290,23 +330,24 @@ object AsrShareFlow {
             val optionsTag = opts.dedupTag()
 
             val reused = reuseIfTranscribed(appCtx, md5, optionsTag, opts, remaining, ordinal,
-                displayName)
+                displayName, notifId)
             if (reused != null) return reused
 
             val taskId = AsrClient.createTask(appCtx, local, opts, displayName) { pct ->
                 report(appCtx, remaining, ordinal,
-                    appCtx.getString(R.string.asr_progress_upload, pct), pct)
+                    appCtx.getString(R.string.asr_progress_upload, pct), pct, notifId)
             }
             Log.i(TAG, "asr task created: $taskId")
 
-            report(appCtx, remaining, ordinal, appCtx.getString(R.string.asr_progress_stage_recognizing))
+            report(appCtx, remaining, ordinal, appCtx.getString(R.string.asr_progress_stage_recognizing),
+                notifId = notifId)
             val deadline = System.currentTimeMillis() + POLL_MAX_MS
             while (System.currentTimeMillis() < deadline) {
                 Thread.sleep(POLL_INTERVAL_MS)
                 val task = AsrClient.getTask(appCtx, taskId)
                 val status = task.optString("status")
                 val stage = task.optString("stage")
-                if (stage.isNotEmpty()) report(appCtx, remaining, ordinal, stage)
+                if (stage.isNotEmpty()) report(appCtx, remaining, ordinal, stage, notifId = notifId)
                 when (status) {
                     "SUCCEEDED" -> {
                         val resultFile = File(appCtx.cacheDir, "asr_result_$taskId.json")
@@ -330,12 +371,14 @@ object AsrShareFlow {
      *  索引未命中或任务已删除/失败（如用户在列表里删过）→ 返回 null 照常重转。 */
     private fun reuseIfTranscribed(context: Context, md5: String, optionsTag: String,
                                    opts: AsrClient.Options, remaining: Int, ordinal: Int,
-                                   displayName: String?): Success? {
+                                   displayName: String?,
+                                   notifId: Int = NOTIF_ID_PROGRESS): Success? {
         val taskId = AsrDupStore.findTaskId(context, md5, optionsTag) ?: return null
         return try {
             val task = AsrClient.getTask(context, taskId)
             if (task.optString("status") != "SUCCEEDED") return null
-            report(context, remaining, ordinal, context.getString(R.string.asr_progress_dup_reuse))
+            report(context, remaining, ordinal, context.getString(R.string.asr_progress_dup_reuse),
+                notifId = notifId)
             val resultFile = File(context.cacheDir, "asr_result_$taskId.json")
             resultFile.writeText(task.getJSONObject("result").toString(), Charsets.UTF_8)
             Log.i(TAG, "asr dedup reuse: $taskId")
@@ -348,7 +391,8 @@ object AsrShareFlow {
         }
     }
 
-    private fun postProgress(context: Context, text: String, pct: Int) {
+    private fun postProgress(context: Context, text: String, pct: Int,
+                             notifId: Int = NOTIF_ID_PROGRESS) {
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return
         val now = System.currentTimeMillis()
@@ -363,7 +407,7 @@ object AsrShareFlow {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
-        runCatching { nm.notify(NOTIF_ID_PROGRESS, notification) }
+        runCatching { nm.notify(notifId, notification) }
     }
 
     private fun postResultNotification(context: Context, succeeded: Int, firstName: String?) {

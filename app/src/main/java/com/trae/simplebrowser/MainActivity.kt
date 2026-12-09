@@ -849,6 +849,8 @@ class MainActivity : AppCompatActivity() {
         DouyinFlow.drainPending(this)
         DouyinFlow.resumePendingSniff(this)
         DouyinFlow.drainDeferredSubmit(this)
+        // 自动转写（F-57）：已开启且已授权时确保前台服务在跑（前台时机启动合法）
+        AutoAsrService.ensureRunning(this)
         // 仅恢复当前标签的渲染与计时器；后台标签保持暂停
         currentWebView.onResume()
         currentWebView.resumeTimers()
