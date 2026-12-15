@@ -7,7 +7,8 @@
     android:paddingEnd="20dp"
     android:paddingTop="12dp">
 
-    <EditText
+    <!-- AutoCompleteTextView（EditText 子类）：历史说话人下拉搜索，弹层时机由代码手动控制 -->
+    <AutoCompleteTextView
         android:id="@+id/label_name_input"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

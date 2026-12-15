@@ -17,9 +17,12 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.Filter
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -29,6 +32,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.tabs.TabLayout
+import com.trae.simplebrowser.core.FolderPicker
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -502,11 +506,11 @@ class AsrResultActivity : AppCompatActivity() {
         if (token != null) imm.hideSoftInputFromWindow(token, 0)
     }
 
-    /** 标注说话人：输入名字（可从声纹库已有人名快捷选择），确认后并入声纹库。 */
+    /** 标注说话人：输入名字（可搜索并下拉选择声纹库历史人名），确认后并入声纹库。 */
     private fun showLabelDialog(speakerId: Int) {
         val info = speakerInfo[speakerId]
         val view = layoutInflater.inflate(R.layout.dialog_label_speaker, null)
-        val nameInput = view.findViewById<EditText>(R.id.label_name_input)
+        val nameInput = view.findViewById<AutoCompleteTextView>(R.id.label_name_input)
         nameInput.setText(info?.name?.trimEnd('？') ?: "")
         val suggestionRow = view.findViewById<LinearLayout>(R.id.label_suggestions)
         val genderGroup = view.findViewById<RadioGroup>(R.id.label_gender_group)
@@ -523,15 +527,39 @@ class AsrResultActivity : AppCompatActivity() {
         } else {
             getString(R.string.asr_label_auto_gender_none)
         }
+        // 历史说话人下拉搜索：threshold 顶满关掉 ACTV 自动弹层，弹层时机全部手动控制——
+        // 点输入框展开全量历史、键入实时过滤、点选项填充；初始文本/快捷芯片填名不触发弹层。
+        // suppressDropdown 只跳过紧随其后的一次文本变化（芯片/下拉点选填名触发的那次），
+        // 在 afterTextChanged 里消费复位，不需要 post 兜底。
+        nameInput.threshold = Int.MAX_VALUE
+        var suppressDropdown = false
+        fun refreshDropdown(text: String) {
+            val adapter = nameInput.adapter as? SpeakerNameAdapter ?: return
+            adapter.filter.filter(text) {
+                if (nameInput.hasFocus() && nameInput.windowToken != null) nameInput.showDropDown()
+            }
+        }
         var suggestionsLoaded = false
         nameInput.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable) {
                 if (!suggestionsLoaded && s.isNotEmpty()) suggestionRow.removeAllViews()
+                if (suppressDropdown) {
+                    suppressDropdown = false
+                    return
+                }
+                refreshDropdown(s.toString())
             }
 
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
+        nameInput.setOnClickListener { refreshDropdown(nameInput.text.toString()) }
+        nameInput.setOnItemClickListener { parent, _, pos, _ ->
+            suppressDropdown = true
+            nameInput.dismissDropDown()
+            nameInput.setText(parent.getItemAtPosition(pos) as String)
+            nameInput.setSelection(nameInput.text.length)
+        }
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.asr_label_title)
             .setView(view)
@@ -553,6 +581,7 @@ class AsrResultActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || dialog.isShowing.not() || names.isEmpty()) return@runOnUiThread
                 suggestionsLoaded = true
+                nameInput.setAdapter(SpeakerNameAdapter(this, names))
                 val density = resources.displayMetrics.density
                 for (n in names.take(6)) {
                     val chip = Button(this).apply {
@@ -562,12 +591,38 @@ class AsrResultActivity : AppCompatActivity() {
                         minimumWidth = 0
                         setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
                         isAllCaps = false
-                        setOnClickListener { nameInput.setText(n) }
+                        setOnClickListener {
+                            suppressDropdown = true
+                            nameInput.setText(n)
+                        }
                     }
                     suggestionRow.addView(chip)
                 }
             }
         }.start()
+    }
+
+    /** 历史说话人下拉适配器：过滤口径与选夹搜索一致（FolderPicker.filter：空词=全量、多词AND、忽略大小写）。 */
+    private class SpeakerNameAdapter(context: Context, private val all: List<String>) :
+        ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, ArrayList()) {
+
+        private var shown: List<String> = all
+
+        override fun getCount() = shown.size
+        override fun getItem(position: Int) = shown[position]
+
+        override fun getFilter() = object : Filter() {
+            override fun performFiltering(constraint: CharSequence?): FilterResults {
+                val list = FolderPicker.filter(all, constraint?.toString().orEmpty()) { it }
+                return FilterResults().apply { values = list; count = list.size }
+            }
+
+            override fun publishResults(constraint: CharSequence?, results: FilterResults?) {
+                @Suppress("UNCHECKED_CAST")
+                shown = (results?.values as? List<String>).orEmpty()
+                if (shown.isEmpty()) notifyDataSetInvalidated() else notifyDataSetChanged()
+            }
+        }
     }
 
     private fun submitLabel(speakerId: Int, name: String, gender: String) {
