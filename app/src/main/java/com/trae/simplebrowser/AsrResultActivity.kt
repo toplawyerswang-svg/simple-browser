@@ -22,7 +22,6 @@ import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.Filter
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -527,18 +526,42 @@ class AsrResultActivity : AppCompatActivity() {
         } else {
             getString(R.string.asr_label_auto_gender_none)
         }
-        // 历史说话人下拉搜索：threshold 顶满关掉 ACTV 自动弹层，弹层时机全部手动控制——
-        // 点输入框展开全量历史、键入实时过滤、点选项填充；初始文本/快捷芯片填名不触发弹层。
-        // suppressDropdown 只跳过紧随其后的一次文本变化（芯片/下拉点选填名触发的那次），
-        // 在 afterTextChanged 里消费复位，不需要 post 兜底。
+        // 历史说话人下拉：点输入框展开全部历史人名、键入实时过滤、点选即填入。
+        // 关掉 AutoCompleteTextView 自带 threshold 弹层，弹层时机完全手动控制；
+        // 过滤在主线程同步完成（名单量级小），不走 Filter 异步回调，避免弹层时有时无。
         nameInput.threshold = Int.MAX_VALUE
-        var suppressDropdown = false
-        fun refreshDropdown(text: String) {
-            val adapter = nameInput.adapter as? SpeakerNameAdapter ?: return
-            adapter.filter.filter(text) {
-                if (nameInput.hasFocus() && nameInput.windowToken != null) nameInput.showDropDown()
+        val density = resources.displayMetrics.density
+        nameInput.dropDownHeight = (240 * density).toInt()
+        nameInput.dropDownWidth = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        val allNames = ArrayList<String>()      // 声纹库全部历史说话人
+        val shownNames = ArrayList<String>()    // 当前下拉展示项
+        val dropdownAdapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, shownNames)
+        nameInput.setAdapter(dropdownAdapter)
+        var suppressDropdown = false            // 芯片/下拉点选填名时跳过一次监听触发的弹层
+        var firstTap = true                     // 首次点输入框全选已有名字，直接键入即可替换
+        var pendingOpen = false                 // 名单尚未加载完时用户已点输入框
+
+        fun fillName(n: String) {
+            suppressDropdown = true
+            nameInput.dismissDropDown()
+            nameInput.setText(n)
+            nameInput.setSelection(nameInput.text.length)
+            // 同一文本 setText 可能不回调 TextWatcher，用 post 兜底复位，避免吞掉下一次手输
+            nameInput.post { suppressDropdown = false }
+        }
+
+        fun showHistory(query: String) {
+            val filtered = FolderPicker.filter(allNames, query) { it }
+            shownNames.clear()
+            shownNames.addAll(filtered)
+            dropdownAdapter.notifyDataSetChanged()
+            if (filtered.isEmpty()) {
+                nameInput.dismissDropDown()
+            } else if (nameInput.hasFocus() && nameInput.windowToken != null) {
+                nameInput.showDropDown()
             }
         }
+
         var suggestionsLoaded = false
         nameInput.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable) {
@@ -547,18 +570,21 @@ class AsrResultActivity : AppCompatActivity() {
                     suppressDropdown = false
                     return
                 }
-                refreshDropdown(s.toString())
+                if (allNames.isNotEmpty()) showHistory(s.toString())
             }
 
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
-        nameInput.setOnClickListener { refreshDropdown(nameInput.text.toString()) }
+        nameInput.setOnClickListener {
+            if (firstTap) {
+                firstTap = false
+                nameInput.selectAll()
+            }
+            if (allNames.isEmpty()) pendingOpen = true else showHistory("")
+        }
         nameInput.setOnItemClickListener { parent, _, pos, _ ->
-            suppressDropdown = true
-            nameInput.dismissDropDown()
-            nameInput.setText(parent.getItemAtPosition(pos) as String)
-            nameInput.setSelection(nameInput.text.length)
+            fillName(parent.getItemAtPosition(pos) as String)
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.asr_label_title)
@@ -578,51 +604,27 @@ class AsrResultActivity : AppCompatActivity() {
             .show()
         Thread {
             val names = runCatching { AsrClient.listVoiceprints(this) }.getOrNull().orEmpty()
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             runOnUiThread {
                 if (isFinishing || dialog.isShowing.not() || names.isEmpty()) return@runOnUiThread
                 suggestionsLoaded = true
-                nameInput.setAdapter(SpeakerNameAdapter(this, names))
-                val density = resources.displayMetrics.density
+                allNames.addAll(names)
+                val paddingH = (12 * density).toInt()
                 for (n in names.take(6)) {
                     val chip = Button(this).apply {
                         text = n
                         textSize = 12f
                         minWidth = 0
                         minimumWidth = 0
-                        setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
+                        setPadding(paddingH, 0, paddingH, 0)
                         isAllCaps = false
-                        setOnClickListener {
-                            suppressDropdown = true
-                            nameInput.setText(n)
-                        }
+                        setOnClickListener { fillName(n) }
                     }
                     suggestionRow.addView(chip)
                 }
+                if (pendingOpen && nameInput.hasFocus()) showHistory("")
             }
         }.start()
-    }
-
-    /** 历史说话人下拉适配器：过滤口径与选夹搜索一致（FolderPicker.filter：空词=全量、多词AND、忽略大小写）。 */
-    private class SpeakerNameAdapter(context: Context, private val all: List<String>) :
-        ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, ArrayList()) {
-
-        private var shown: List<String> = all
-
-        override fun getCount() = shown.size
-        override fun getItem(position: Int) = shown[position]
-
-        override fun getFilter() = object : Filter() {
-            override fun performFiltering(constraint: CharSequence?): FilterResults {
-                val list = FolderPicker.filter(all, constraint?.toString().orEmpty()) { it }
-                return FilterResults().apply { values = list; count = list.size }
-            }
-
-            override fun publishResults(constraint: CharSequence?, results: FilterResults?) {
-                @Suppress("UNCHECKED_CAST")
-                shown = (results?.values as? List<String>).orEmpty()
-                if (shown.isEmpty()) notifyDataSetInvalidated() else notifyDataSetChanged()
-            }
-        }
     }
 
     private fun submitLabel(speakerId: Int, name: String, gender: String) {

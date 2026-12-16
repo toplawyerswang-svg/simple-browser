@@ -11,8 +11,8 @@ android {
         applicationId = "com.trae.lightboat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 91
-        versionName = "1.28.2"
+        versionCode = 92
+        versionName = "1.28.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

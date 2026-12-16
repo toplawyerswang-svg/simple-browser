@@ -15,7 +15,17 @@
         android:hint="@string/asr_label_name_hint"
         android:inputType="textPersonName"
         android:maxLength="50"
-        android:maxLines="1" />
+        android:maxLines="1"
+        android:drawableEnd="@drawable/ic_dropdown_arrow"
+        android:drawablePadding="8dp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text="@string/asr_label_history_hint"
+        android:textSize="12sp"
+        android:textColor="#8A8A8A" />
 
     <HorizontalScrollView
         android:layout_width="match_parent"
