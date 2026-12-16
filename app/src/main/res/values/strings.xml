@@ -183,7 +183,7 @@
     <string name="asr_batch_link_all_failed">分享链接全部生成失败</string>
     <string name="asr_label_title">标注说话人</string>
     <string name="asr_label_name_hint">输入说话人名字</string>
-    <string name="asr_label_history_hint">点输入框可从历史说话人中选择，输入关键词可筛选</string>
+    <string name="asr_label_history_hint">点输入框展开历史说话人，输入关键词可筛选，点选即填入</string>
     <string name="asr_label_confirm">保存</string>
     <string name="asr_label_saved">已保存，下次同声音自动标注</string>
     <string name="asr_label_voiceprint_hint">同名自动并入声纹库；下次录音出现同一声音时将自动标注人名。标注“？”的名字即确认。</string>

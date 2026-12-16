@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 标注说话人历史下拉面板（深色） -->
+    <color name="history_panel_bg">#3A3A3A</color>
+    <color name="history_panel_stroke">#555555</color>
+</resources>

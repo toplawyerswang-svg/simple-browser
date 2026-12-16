@@ -14,15 +14,16 @@ import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
-import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
@@ -509,11 +510,17 @@ class AsrResultActivity : AppCompatActivity() {
     private fun showLabelDialog(speakerId: Int) {
         val info = speakerInfo[speakerId]
         val view = layoutInflater.inflate(R.layout.dialog_label_speaker, null)
-        val nameInput = view.findViewById<AutoCompleteTextView>(R.id.label_name_input)
+        val nameInput = view.findViewById<EditText>(R.id.label_name_input)
         nameInput.setText(info?.name?.trimEnd('？') ?: "")
         val suggestionRow = view.findViewById<LinearLayout>(R.id.label_suggestions)
         val genderGroup = view.findViewById<RadioGroup>(R.id.label_gender_group)
         val genderHint = view.findViewById<TextView>(R.id.label_gender_hint)
+        val historyHint = view.findViewById<TextView>(R.id.label_history_hint)
+        val historyPanel = view.findViewById<View>(R.id.label_history_panel)
+        val historyList = view.findViewById<ListView>(R.id.label_history_list)
+        val historyEmpty = view.findViewById<TextView>(R.id.label_history_empty)
+        val chipsScroll = view.findViewById<View>(R.id.label_chips_scroll)
+        val voiceprintHint = view.findViewById<View>(R.id.label_voiceprint_hint)
         // 默认选中声纹自动判断的性别，弹窗里写明判断依据，方便有把握地纠正
         when (info?.gender) {
             "男" -> genderGroup.check(R.id.label_gender_male)
@@ -526,64 +533,82 @@ class AsrResultActivity : AppCompatActivity() {
         } else {
             getString(R.string.asr_label_auto_gender_none)
         }
-        // 历史说话人下拉：点输入框展开全部历史人名、键入实时过滤、点选即填入。
-        // 关掉 AutoCompleteTextView 自带 threshold 弹层，弹层时机完全手动控制；
-        // 过滤在主线程同步完成（名单量级小），不走 Filter 异步回调，避免弹层时有时无。
-        nameInput.threshold = Int.MAX_VALUE
+        // 历史说话人下拉：面板直接嵌在弹窗布局里（不依赖 PopupWindow/ListPopupWindow 弹层，
+        // 某些机型上弹窗内弹层会不显示）。点输入框展开全部历史人名、键入实时过滤、点选即填入；
+        // 过滤口径与选夹搜索一致（FolderPicker.filter：空词=全量、多词 AND、忽略大小写）。
         val density = resources.displayMetrics.density
-        nameInput.dropDownHeight = (240 * density).toInt()
-        nameInput.dropDownWidth = android.view.ViewGroup.LayoutParams.MATCH_PARENT
         val allNames = ArrayList<String>()      // 声纹库全部历史说话人
         val shownNames = ArrayList<String>()    // 当前下拉展示项
-        val dropdownAdapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, shownNames)
-        nameInput.setAdapter(dropdownAdapter)
-        var suppressDropdown = false            // 芯片/下拉点选填名时跳过一次监听触发的弹层
+        val historyAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, shownNames)
+        historyList.adapter = historyAdapter
+        var suppress = false                    // 芯片/下拉点选填名时跳过文本监听
         var firstTap = true                     // 首次点输入框全选已有名字，直接键入即可替换
-        var pendingOpen = false                 // 名单尚未加载完时用户已点输入框
+        var dropdownOpen = false
+        var namesLoading = true
+        var dropdownQuery = ""
 
-        fun fillName(n: String) {
-            suppressDropdown = true
-            nameInput.dismissDropDown()
-            nameInput.setText(n)
-            nameInput.setSelection(nameInput.text.length)
-            // 同一文本 setText 可能不回调 TextWatcher，用 post 兜底复位，避免吞掉下一次手输
-            nameInput.post { suppressDropdown = false }
+        fun setDropdownOpen(open: Boolean) {
+            dropdownOpen = open
+            historyPanel.visibility = if (open) View.VISIBLE else View.GONE
+            historyHint.visibility = if (open) View.GONE else View.VISIBLE
+            chipsScroll.visibility = if (open) View.GONE else View.VISIBLE
+            voiceprintHint.visibility = if (open) View.GONE else View.VISIBLE
+            genderHint.visibility = if (open) View.GONE else View.VISIBLE
         }
 
-        fun showHistory(query: String) {
+        fun refreshHistory(query: String) {
+            dropdownQuery = query
             val filtered = FolderPicker.filter(allNames, query) { it }
             shownNames.clear()
             shownNames.addAll(filtered)
-            dropdownAdapter.notifyDataSetChanged()
+            historyAdapter.notifyDataSetChanged()
+            setDropdownOpen(true)
             if (filtered.isEmpty()) {
-                nameInput.dismissDropDown()
-            } else if (nameInput.hasFocus() && nameInput.windowToken != null) {
-                nameInput.showDropDown()
+                historyList.visibility = View.GONE
+                historyEmpty.visibility = View.VISIBLE
+                historyEmpty.text = when {
+                    namesLoading -> "正在加载历史说话人…"
+                    allNames.isEmpty() -> "暂无历史说话人"
+                    else -> "没有匹配的历史说话人"
+                }
+            } else {
+                historyList.visibility = View.VISIBLE
+                historyEmpty.visibility = View.GONE
+                historyList.setSelection(0)
             }
+        }
+
+        fun fillName(n: String) {
+            suppress = true
+            nameInput.setText(n)
+            nameInput.setSelection(nameInput.text.length)
+            setDropdownOpen(false)
+            nameInput.post { suppress = false }
         }
 
         var suggestionsLoaded = false
         nameInput.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable) {
                 if (!suggestionsLoaded && s.isNotEmpty()) suggestionRow.removeAllViews()
-                if (suppressDropdown) {
-                    suppressDropdown = false
-                    return
-                }
-                if (allNames.isNotEmpty()) showHistory(s.toString())
+                if (suppress) return
+                refreshHistory(s.toString())
             }
 
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
-        nameInput.setOnClickListener {
+        // 首次点击输入框时 EditText 只吃焦点不回调 OnClickListener，故焦点变化与点击都要展开：
+        // 点输入框看全部历史（首次同时全选已有名字，直接键入即可替换），已聚焦后再点也能重新展开。
+        fun openAllHistory() {
             if (firstTap) {
                 firstTap = false
                 nameInput.selectAll()
             }
-            if (allNames.isEmpty()) pendingOpen = true else showHistory("")
+            if (!dropdownOpen) refreshHistory("")
         }
-        nameInput.setOnItemClickListener { parent, _, pos, _ ->
+        nameInput.setOnFocusChangeListener { _, hasFocus -> if (hasFocus) openAllHistory() }
+        nameInput.setOnClickListener { openAllHistory() }
+        historyList.setOnItemClickListener { parent, _, pos, _ ->
             fillName(parent.getItemAtPosition(pos) as String)
         }
         val dialog = AlertDialog.Builder(this)
@@ -602,12 +627,20 @@ class AsrResultActivity : AppCompatActivity() {
                 }
             }
             .show()
+        // 下拉展开时按返回键先收起下拉，不直接关掉整个标注弹窗
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && dropdownOpen) {
+                setDropdownOpen(false)
+                true
+            } else false
+        }
         Thread {
             val names = runCatching { AsrClient.listVoiceprints(this) }.getOrNull().orEmpty()
                 .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             runOnUiThread {
-                if (isFinishing || dialog.isShowing.not() || names.isEmpty()) return@runOnUiThread
+                if (isFinishing || dialog.isShowing.not()) return@runOnUiThread
                 suggestionsLoaded = true
+                namesLoading = false
                 allNames.addAll(names)
                 val paddingH = (12 * density).toInt()
                 for (n in names.take(6)) {
@@ -622,7 +655,7 @@ class AsrResultActivity : AppCompatActivity() {
                     }
                     suggestionRow.addView(chip)
                 }
-                if (pendingOpen && nameInput.hasFocus()) showHistory("")
+                if (dropdownOpen) refreshHistory(dropdownQuery)
             }
         }.start()
     }
