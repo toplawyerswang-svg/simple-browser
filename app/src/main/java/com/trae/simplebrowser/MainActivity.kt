@@ -380,7 +380,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 白名单主机内的放宽命中：同身份 + 同站同路径键（忽略查询串），取最近活跃 */
-    private fun findRelaxedSiteTabId(url: String, profile: String): Long? {
+    private fun findRelaxedSiteTabId(url: String?, profile: String): Long? {
         val key = TabMatcher.sameSitePathKey(url) ?: return null
         return tabManager.tabs.asSequence()
             .filter { it.profile == profile }
@@ -693,22 +693,38 @@ class MainActivity : AppCompatActivity() {
             // 桌面快捷方式（含身份快捷方式）：同身份+同页面的标签已开着就直接切回，
             // 不重新加载——页面滚到哪、登录态全保留，瞬间显示；没有才新开标签加载。
             // 同一站点两个快捷方式（如 / 与 /my-batch-calendar）按完整页面区分，互不抢占。
+            // v1.28.7 特例：白名单主机（zcode.z.ai）完整键永失配（页面 mid=随机UUID 会漂移，
+            // 快捷方式存的旧 mid 对不上），按主机+路径放宽复用，快捷方式 = 永远回到那个页面。
             val profileName = ProfileManager.profileNameOf(identity)
             val reuseId = TabMatcher.findReusableTabId(tabManager.tabs, url, profileName, tabLastActiveAt)
-            if (reuseId != null) {
-                Log.i(logTag, "onNewIntent -> shortcut reuse tab $reuseId (identity=$identity, url=$url)")
-                attachTabWebView(reuseId)
-            } else if (identity > 1) {
-                // 身份快捷方式：新开该身份标签并加载目标网址
-                openNewTab(url?.takeIf { it.isNotBlank() } ?: homeUrl(), identity)
-                Toast.makeText(this, getString(R.string.identity_opened, identity), Toast.LENGTH_SHORT).show()
+            var reuseKind: String? = if (reuseId != null) "intent_reuse" else null
+            var reusedId = reuseId
+            if (reusedId == null && TabMatcher.urlHost(url) in POPUP_MERGE_IGNORE_QUERY_HOSTS) {
+                val relaxedId = findRelaxedSiteTabId(url, profileName)
+                if (relaxedId != null) {
+                    reusedId = relaxedId
+                    reuseKind = "intent_reuse_site"
+                }
+            }
+            if (reusedId != null) {
+                Log.i(logTag, "onNewIntent -> shortcut reuse tab $reusedId kind=$reuseKind (identity=$identity, url=$url)")
+                PopupTrace.log(this, reuseKind!!, url, null, null, profileName)
+                attachTabWebView(reusedId)
             } else {
-                // 身份1 快捷方式：不再重载当前标签（避免把正看的页面顶掉），统一新开标签，
-                // 避免"身份1的快捷方式却在身份2/3标签里打开、登录态对不上"
-                openNewTab(url?.takeIf { it.isNotBlank() } ?: homeUrl(), 1)
+                PopupTrace.log(this, "intent_newtab", url, null, null, profileName)
+                if (identity > 1) {
+                    // 身份快捷方式：新开该身份标签并加载目标网址
+                    openNewTab(url?.takeIf { it.isNotBlank() } ?: homeUrl(), identity)
+                    Toast.makeText(this, getString(R.string.identity_opened, identity), Toast.LENGTH_SHORT).show()
+                } else {
+                    // 身份1 快捷方式：不再重载当前标签（避免把正看的页面顶掉），统一新开标签，
+                    // 避免"身份1的快捷方式却在身份2/3标签里打开、登录态对不上"
+                    openNewTab(url?.takeIf { it.isNotBlank() } ?: homeUrl(), 1)
+                }
             }
         } else if (!url.isNullOrBlank()) {
             Log.i(logTag, "onNewIntent -> loadUrl: $url")
+            PopupTrace.log(this, "intent_loadurl", url, null, null, currentProfileName())
             loadUrl(url)
         }
         handleIncomingShare(intent)
