@@ -62,6 +62,7 @@ import com.trae.simplebrowser.core.IconCropMath
 import com.trae.simplebrowser.core.MediaProbeLogic
 import com.trae.simplebrowser.core.MultiFingerGestureTracker
 import com.trae.simplebrowser.core.ProfileManager
+import com.trae.simplebrowser.core.PopupTrace
 import com.trae.simplebrowser.core.SearchEngines
 import com.trae.simplebrowser.core.SuggestEngine
 import com.trae.simplebrowser.core.TabManager
@@ -344,6 +345,27 @@ class MainActivity : AppCompatActivity() {
     /** 当前标签所属身份的 Profile 名 */
     private fun currentProfileName(): String =
         tabManager.current?.profile ?: ProfileManager.DEFAULT_PROFILE
+
+    /** 弹窗来源标签的 Profile：按 view 反查标签；反查不到（异常场景）退回当前标签。
+     *  不能直接用 currentProfileName()——后台标签的定时器也可能触发 onCreateWindow */
+    private fun sourceProfileOf(view: WebView): String =
+        tabWebViews.entries.firstOrNull { it.value === view }?.let { entry ->
+            tabManager.tabs.firstOrNull { it.id == entry.key }?.profile
+        } ?: currentProfileName()
+
+    /**
+     * 同页面弹窗收敛（v1.28.5）：页面 window.open / target=_blank 的目标网址，
+     * 若已有同身份+同页面键（协议+主机+端口+路径+查询，复用快捷方式秒回的判定）的
+     * 打开标签，直接秒切回那个标签而不新开——ZCode 远程控制页等长连接页面
+     * 重连自开窗时不再堆积重复标签。子域名/端口/查询不同的页面互不影响。
+     */
+    private fun reuseExistingTabForPopup(url: String, profile: String): Boolean {
+        val reuseId = TabMatcher.findReusableTabId(tabManager.tabs, url, profile, tabLastActiveAt)
+        if (reuseId == null) return false
+        Log.i(logTag, "onCreateWindow -> popup reuse same-page tab $reuseId (url=${url.take(60)})")
+        attachTabWebView(reuseId)
+        return true
+    }
 
     private fun identityColor(index: Int): Int = ContextCompat.getColor(
         this,
@@ -1194,7 +1216,11 @@ class MainActivity : AppCompatActivity() {
              * 新窗口统一拦截分流：
              * - JS 自动弹窗（isUserGesture=false）：广告拦截开启时拒绝并提示——这是"打开网页跳出广告"的主要来源；
              * - 用户手势弹窗（target=_blank 正常链接）：取链接地址新标签打开，原页面保留。
+             * - 同页面弹窗收敛（v1.28.5）：目标网址已有同身份+同页面键的打开标签时直接秒切回，
+             *   不再堆积重复标签（ZCode 远程控制页等长连接页面重连自开窗的堆标签根因）。
+             * - 弹窗继承来源标签的身份：来源在身份2里弹出的窗，不再错落到身份1（登录态对不上）。
              * 广告拦截总开关只影响自动弹窗；target=_blank 属于基础浏览能力，始终可用。
+             * 全部事件经 PopupTrace 落盘（filesDir/popup_trace.log），谁在开窗永远可回查。
              */
             override fun onCreateWindow(
                 view: WebView,
@@ -1203,12 +1229,15 @@ class MainActivity : AppCompatActivity() {
                 resultMsg: android.os.Message?
             ): Boolean {
                 Log.i(logTag, "onCreateWindow: gesture=$isUserGesture dialog=$isDialog")
+                val sourceUrl = view.url.orEmpty()
+                val sourceProfile = sourceProfileOf(view)
                 if (!isUserGesture && AdBlockEngine.isEnabled(this@MainActivity)) {
                     val now = SystemClock.uptimeMillis()
                     if (now - lastPopupBlockedToastAtMs > 2500) {
                         lastPopupBlockedToastAtMs = now
                         Toast.makeText(this@MainActivity, R.string.toast_popup_blocked, Toast.LENGTH_SHORT).show()
                     }
+                    PopupTrace.log(this@MainActivity, "blocked", sourceUrl, null, false, sourceProfile)
                     return false
                 }
                 // 优先用 hitTestResult 直接拿点击链接地址（target=_blank 场景最常见）
@@ -1217,13 +1246,19 @@ class MainActivity : AppCompatActivity() {
                     (hitUrl.startsWith("blob:") || hitUrl.startsWith("data:"))
                 ) {
                     // 新窗口目标是内存文件（SPA 下载常用 window.open(blob:)）：直接转下载，不开新标签
-                    startWebFileDownload(hitUrl, null, null, null, currentProfileName())
+                    PopupTrace.log(this@MainActivity, "download", sourceUrl, hitUrl, isUserGesture, sourceProfile)
+                    startWebFileDownload(hitUrl, null, null, null, sourceProfile)
                     return true
                 }
                 if (!hitUrl.isNullOrBlank() &&
                     (hitUrl.startsWith("http://") || hitUrl.startsWith("https://"))
                 ) {
-                    openNewTab(hitUrl)
+                    if (reuseExistingTabForPopup(hitUrl, sourceProfile)) {
+                        PopupTrace.log(this@MainActivity, "reuse", sourceUrl, hitUrl, isUserGesture, sourceProfile)
+                        return false
+                    }
+                    PopupTrace.log(this@MainActivity, "new_tab", sourceUrl, hitUrl, isUserGesture, sourceProfile)
+                    openNewTab(hitUrl, ProfileManager.indexOfProfileName(sourceProfile))
                     return false
                 }
                 // 兜底：window.open 场景用临时 WebView 接收并捕获首个真实地址
@@ -1237,7 +1272,14 @@ class MainActivity : AppCompatActivity() {
                         if (!u.startsWith("http://") && !u.startsWith("https://")) return
                         captured = true
                         runOnUiThread {
-                            if (!isFinishing) openNewTab(u)
+                            if (!isFinishing) {
+                                if (reuseExistingTabForPopup(u, sourceProfile)) {
+                                    PopupTrace.log(this@MainActivity, "reuse", sourceUrl, u, isUserGesture, sourceProfile)
+                                } else {
+                                    PopupTrace.log(this@MainActivity, "new_tab", sourceUrl, u, isUserGesture, sourceProfile)
+                                    openNewTab(u, ProfileManager.indexOfProfileName(sourceProfile))
+                                }
+                            }
                             probe.destroy()
                         }
                     }
@@ -1248,7 +1290,7 @@ class MainActivity : AppCompatActivity() {
                         if (!u.startsWith("blob:") && !u.startsWith("data:")) return
                         captured = true
                         runOnUiThread {
-                            if (!isFinishing) startWebFileDownload(u, null, null, null, currentProfileName())
+                            if (!isFinishing) startWebFileDownload(u, null, null, null, sourceProfile)
                             probe.destroy()
                         }
                     }
@@ -1277,10 +1319,26 @@ class MainActivity : AppCompatActivity() {
                 probe.postDelayed({
                     if (!captured) {
                         captured = true
+                        PopupTrace.log(this@MainActivity, "probe_timeout", sourceUrl, null, isUserGesture, sourceProfile)
                         probe.destroy()
                     }
                 }, 15_000)
                 return true
+            }
+
+            /**
+             * 页面自己 window.close()：把对应标签真关掉，不再留"关不掉的旧窗"
+             * （长连接页面"开新窗+关旧窗"式重连的另一半根因）。探针 WebView 不在
+             * 标签表里，天然忽略；最后一个标签关闭由 closeTab 自动兜底开新主页标签。
+             */
+            override fun onCloseWindow(window: WebView?) {
+                super.onCloseWindow(window)
+                val closingView = window ?: return
+                val tabId = tabWebViews.entries.firstOrNull { it.value === closingView }?.key ?: return
+                val profile = tabManager.tabs.firstOrNull { it.id == tabId }?.profile.orEmpty()
+                PopupTrace.log(this@MainActivity, "close_window", closingView.url.orEmpty(), null, null, profile)
+                Log.i(logTag, "onCloseWindow -> close tab $tabId")
+                closeTab(tabId)
             }
 
             override fun onProgressChanged(view: WebView, newProgress: Int) {
