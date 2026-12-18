@@ -23,6 +23,23 @@ object TabMatcher {
      */
     fun pageKey(url: String?): String? {
         val u = splitUrl(url) ?: return null
+        val query = if (u.query.isEmpty()) "" else "?${u.query}"
+        return originPathKey(u) + query
+    }
+
+    /**
+     * 同站同路径键：scheme://host[:port]/path（忽略 # 与查询串）。
+     * 仅用于弹窗收敛的放宽匹配：ZCode 远程控制页等页面重开自己时带变化的参数
+     * （sid/mi 等），完整 pageKey 认不出是同一页。桌面快捷方式复用仍用 pageKey，
+     * 两套语义互不影响；子域名/端口/协议/路径不同视为不同页面。
+     */
+    fun sameSitePathKey(url: String?): String? {
+        val u = splitUrl(url) ?: return null
+        return originPathKey(u)
+    }
+
+    /** scheme://host[:port]/path 归一：默认端口省略、空路径"/"、末尾"/"归一（pageKey/sameSitePathKey 共用） */
+    private fun originPathKey(u: ParsedUrl): String {
         val port = when {
             u.port.isNullOrBlank() -> ""
             (u.scheme == "http" && u.port == "80") -> ""
@@ -31,8 +48,7 @@ object TabMatcher {
         }
         var path = u.path.ifBlank { "/" }
         if (path.length > 1) path = path.trimEnd('/').ifBlank { "/" }
-        val query = if (u.query.isEmpty()) "" else "?${u.query}"
-        return "${u.scheme}://${u.host}$port$path$query"
+        return "${u.scheme}://${u.host}$port$path"
     }
 
     /**

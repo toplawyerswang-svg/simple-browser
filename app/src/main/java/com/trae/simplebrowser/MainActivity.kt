@@ -354,17 +354,39 @@ class MainActivity : AppCompatActivity() {
         } ?: currentProfileName()
 
     /**
-     * 同页面弹窗收敛（v1.28.5）：页面 window.open / target=_blank 的目标网址，
-     * 若已有同身份+同页面键（协议+主机+端口+路径+查询，复用快捷方式秒回的判定）的
-     * 打开标签，直接秒切回那个标签而不新开——ZCode 远程控制页等长连接页面
-     * 重连自开窗时不再堆积重复标签。子域名/端口/查询不同的页面互不影响。
+     * 弹窗收敛（v1.28.5 完整网址同页；v1.28.6 增白名单主机同站路径特例）：
+     * 页面 window.open / target=_blank 的目标网址已有打开着的标签时秒切回，不新开。
+     * @return 收敛方式：null=不收敛（调用方去开新标签）；"reuse"=同身份+同页面键命中；
+     *   "reuse_site"=白名单主机按 主机+路径 放宽命中（忽略查询串）
      */
-    private fun reuseExistingTabForPopup(url: String, profile: String): Boolean {
-        val reuseId = TabMatcher.findReusableTabId(tabManager.tabs, url, profile, tabLastActiveAt)
-        if (reuseId == null) return false
-        Log.i(logTag, "onCreateWindow -> popup reuse same-page tab $reuseId (url=${url.take(60)})")
-        attachTabWebView(reuseId)
-        return true
+    private fun popupDeduplicate(url: String, profile: String): String? {
+        val exactId = TabMatcher.findReusableTabId(tabManager.tabs, url, profile, tabLastActiveAt)
+        if (exactId != null) {
+            Log.i(logTag, "onCreateWindow -> popup reuse tab $exactId (url=${url.take(60)})")
+            attachTabWebView(exactId)
+            return "reuse"
+        }
+        if (TabMatcher.urlHost(url) in POPUP_MERGE_IGNORE_QUERY_HOSTS) {
+            // 特例：ZCode 远程控制页重开自己时带变化参数，完整网址认不出同一页；
+            // 白名单内按 主机+路径 放宽（忽略查询串），子域名/路径不同仍视为不同页面
+            val relaxedId = findRelaxedSiteTabId(url, profile)
+            if (relaxedId != null) {
+                Log.i(logTag, "onCreateWindow -> popup reuse-site tab $relaxedId (url=${url.take(60)})")
+                attachTabWebView(relaxedId)
+                return "reuse_site"
+            }
+        }
+        return null
+    }
+
+    /** 白名单主机内的放宽命中：同身份 + 同站同路径键（忽略查询串），取最近活跃 */
+    private fun findRelaxedSiteTabId(url: String, profile: String): Long? {
+        val key = TabMatcher.sameSitePathKey(url) ?: return null
+        return tabManager.tabs.asSequence()
+            .filter { it.profile == profile }
+            .filter { TabMatcher.sameSitePathKey(it.url) == key }
+            .maxByOrNull { tabLastActiveAt[it.id] ?: 0L }
+            ?.id
     }
 
     private fun identityColor(index: Int): Int = ContextCompat.getColor(
@@ -1217,7 +1239,8 @@ class MainActivity : AppCompatActivity() {
              * - JS 自动弹窗（isUserGesture=false）：广告拦截开启时拒绝并提示——这是"打开网页跳出广告"的主要来源；
              * - 用户手势弹窗（target=_blank 正常链接）：取链接地址新标签打开，原页面保留。
              * - 同页面弹窗收敛（v1.28.5）：目标网址已有同身份+同页面键的打开标签时直接秒切回，
-             *   不再堆积重复标签（ZCode 远程控制页等长连接页面重连自开窗的堆标签根因）。
+             *   不再堆积重复标签（ZCode 远程控制页等长连接页面重连自开窗的堆标签根因）；
+             *   v1.28.6 起白名单主机（zcode.z.ai）放宽到 主机+路径 匹配（其自开窗带变化参数）。
              * - 弹窗继承来源标签的身份：来源在身份2里弹出的窗，不再错落到身份1（登录态对不上）。
              * 广告拦截总开关只影响自动弹窗；target=_blank 属于基础浏览能力，始终可用。
              * 全部事件经 PopupTrace 落盘（filesDir/popup_trace.log），谁在开窗永远可回查。
@@ -1253,12 +1276,9 @@ class MainActivity : AppCompatActivity() {
                 if (!hitUrl.isNullOrBlank() &&
                     (hitUrl.startsWith("http://") || hitUrl.startsWith("https://"))
                 ) {
-                    if (reuseExistingTabForPopup(hitUrl, sourceProfile)) {
-                        PopupTrace.log(this@MainActivity, "reuse", sourceUrl, hitUrl, isUserGesture, sourceProfile)
-                        return false
-                    }
-                    PopupTrace.log(this@MainActivity, "new_tab", sourceUrl, hitUrl, isUserGesture, sourceProfile)
-                    openNewTab(hitUrl, ProfileManager.indexOfProfileName(sourceProfile))
+                    val dedupe = popupDeduplicate(hitUrl, sourceProfile)
+                    PopupTrace.log(this@MainActivity, dedupe ?: "new_tab", sourceUrl, hitUrl, isUserGesture, sourceProfile)
+                    if (dedupe == null) openNewTab(hitUrl, ProfileManager.indexOfProfileName(sourceProfile))
                     return false
                 }
                 // 兜底：window.open 场景用临时 WebView 接收并捕获首个真实地址
@@ -1273,12 +1293,9 @@ class MainActivity : AppCompatActivity() {
                         captured = true
                         runOnUiThread {
                             if (!isFinishing) {
-                                if (reuseExistingTabForPopup(u, sourceProfile)) {
-                                    PopupTrace.log(this@MainActivity, "reuse", sourceUrl, u, isUserGesture, sourceProfile)
-                                } else {
-                                    PopupTrace.log(this@MainActivity, "new_tab", sourceUrl, u, isUserGesture, sourceProfile)
-                                    openNewTab(u, ProfileManager.indexOfProfileName(sourceProfile))
-                                }
+                                val dedupe = popupDeduplicate(u, sourceProfile)
+                                PopupTrace.log(this@MainActivity, dedupe ?: "new_tab", sourceUrl, u, isUserGesture, sourceProfile)
+                                if (dedupe == null) openNewTab(u, ProfileManager.indexOfProfileName(sourceProfile))
                             }
                             probe.destroy()
                         }
@@ -3600,6 +3617,14 @@ class MainActivity : AppCompatActivity() {
         /** 最多探测的候选数量 */
         const val MAX_PROBE_CANDIDATES = 12
         const val PROBE_TIMEOUT_MS = 4000
+
+        /**
+         * 弹窗收敛放宽匹配（主机+路径，忽略查询串）白名单。
+         * 实证（v1.28.6）：ZCode 远程控制页（zcode.z.ai/remote/v4?sid=…&mi=…）重开自己时
+         * 带变化参数，完整网址收敛认不出同一页，升级后仍堆 6 个同名标签；
+         * 仅此白名单主机放宽到 主机+路径 匹配，不推广到全站（?id=1/?id=2 类页面语义不同）。
+         */
+        val POPUP_MERGE_IGNORE_QUERY_HOSTS = setOf("zcode.z.ai")
 
         /** 补位探测时排除的静态资源后缀 */
         val STATIC_ASSET_EXTENSIONS = setOf(

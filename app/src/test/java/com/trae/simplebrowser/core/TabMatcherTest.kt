@@ -208,4 +208,37 @@ class TabMatcherTest {
             TabMatcher.findReusableTabId(tabs, "https://a.com/", ProfileManager.DEFAULT_PROFILE, emptyMap())
         )
     }
+
+    // ---------- sameSitePathKey（弹窗收敛放宽匹配，忽略查询串；快捷方式复用不走此键） ----------
+
+    @Test
+    fun sitePathKey_samePathDifferentQuery_matches() {
+        // ZCode 远程控制页实证：重开自己时 mi 等参数会变，主机+路径 相同即视为同一页
+        assertEquals(
+            TabMatcher.sameSitePathKey("https://zcode.z.ai/remote/v4?sid=d_9NY&mi=1"),
+            TabMatcher.sameSitePathKey("https://zcode.z.ai/remote/v4?sid=d_9NY&mi=999")
+        )
+        // 末尾斜杠与锚点归一后仍同键
+        assertEquals(
+            TabMatcher.sameSitePathKey("https://zcode.z.ai/remote/v4"),
+            TabMatcher.sameSitePathKey("https://zcode.z.ai/remote/v4/#frag")
+        )
+    }
+
+    @Test
+    fun sitePathKey_pathSubdomainSchemePortDiffers_noMatch() {
+        val base = TabMatcher.sameSitePathKey("https://zcode.z.ai/remote/v4?x=1")
+        assertTrue(base != TabMatcher.sameSitePathKey("https://zcode.z.ai/remote/v5"))
+        assertTrue(base != TabMatcher.sameSitePathKey("https://m.zcode.z.ai/remote/v4"))
+        assertTrue(base != TabMatcher.sameSitePathKey("http://zcode.z.ai/remote/v4"))
+        assertTrue(base != TabMatcher.sameSitePathKey("https://zcode.z.ai:8443/remote/v4"))
+        assertTrue(base != TabMatcher.sameSitePathKey("https://localhost:8137/popup_dedup_test.html"))
+    }
+
+    @Test
+    fun sitePathKey_nonHttp_returnsNull() {
+        assertNull(TabMatcher.sameSitePathKey("ftp://a.com/x"))
+        assertNull(TabMatcher.sameSitePathKey(""))
+        assertNull(TabMatcher.sameSitePathKey(null))
+    }
 }
