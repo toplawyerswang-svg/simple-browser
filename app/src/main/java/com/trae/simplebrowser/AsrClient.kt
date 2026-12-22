@@ -496,6 +496,8 @@ object AsrClient {
         val agentName: String?,
         val agentChannel: String?,
         val agentModel: String?,
+        /** 扣子网关归属（2026-12-22 双网关）：main=个人账号 / team=企业账号；仅 channel=coze 有意义 */
+        val agentGateway: String?,
         val agentActive: Boolean
     )
 
@@ -517,6 +519,8 @@ object AsrClient {
         val folderName: String?,
         val agentState: String?,
         val agentName: String?,
+        /** 本次请求带的网关选择 / 平台回显（复用既有 Agent 时=实际所在网关） */
+        val gateway: String?,
         /** 开场文字是否已排入研究部后台投递（用户没填时为 false） */
         val initialMessageScheduled: Boolean = false
     )
@@ -580,6 +584,7 @@ object AsrClient {
             agentName = agent?.let { optStringOrNull(it, "name") },
             agentChannel = agent?.let { optStringOrNull(it, "channel") },
             agentModel = agent?.let { optStringOrNull(it, "model") },
+            agentGateway = agent?.let { optStringOrNull(it, "gateway") },
             agentActive = agent?.optBoolean("active", true) ?: true
         )
     }
@@ -621,11 +626,21 @@ object AsrClient {
      * initialMessage（2026-11-24 用户需求）：绑定弹窗里用户填的开场文字。服务端转发给研究部，
      * 研究部在 Agent 建好、默认技能确认安装后自动发给它（后台编排，不拖慢本接口）；
      * 空白视为不填（不发送）。
+     *
+     * gateway（2026-12-22 双网关）：新建专属 Agent 落哪个扣子账号——"main"=个人账号 /
+     * "team"=企业账号；null/空白不传（服务端缺省 main，与旧行为一致）。仅新建生效。
      */
-    fun bindFolderYanjiubu(context: Context, folderId: String, initialMessage: String? = null): YanjiubuBindResult {
+    fun bindFolderYanjiubu(
+        context: Context,
+        folderId: String,
+        initialMessage: String? = null,
+        gateway: String? = null
+    ): YanjiubuBindResult {
         val payload = JSONObject()
         val msg = initialMessage?.trim().orEmpty()
         if (msg.isNotEmpty()) payload.put("initial_message", msg)
+        val gw = gateway?.trim().orEmpty()
+        if (gw.isNotEmpty()) payload.put("gateway", gw)
         val conn = (URL("$BASE_URL/folders/$folderId/yanjiubu/bind").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
@@ -647,6 +662,8 @@ object AsrClient {
             folderName = folder?.let { optStringOrNull(it, "name") },
             agentState = agent?.let { optStringOrNull(it, "state") },
             agentName = agent?.optJSONObject("agent")?.let { optStringOrNull(it, "name") },
+            gateway = optStringOrNull(j, "gateway")
+                ?: agent?.optJSONObject("agent")?.let { optStringOrNull(it, "coze_gateway") },
             initialMessageScheduled = j.optJSONObject("initial_message")?.optBoolean("scheduled", false) ?: false
         )
     }

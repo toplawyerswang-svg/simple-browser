@@ -235,6 +235,18 @@ class FolderActivity : AppCompatActivity() {
         else -> "未知通道"
     }
 
+    /** 扣子网关归属的人话（2026-12-22 双网关）；缺失/未知按服务端缺省 main 口径显示。 */
+    private fun yjGatewayLabel(gateway: String?): String = when (gateway) {
+        "team" -> "企业账号"
+        else -> "个人账号"
+    }
+
+    /** Agent 标签 = 通道（扣子通道再带网关账号；openclaw/none 无网关概念）。 */
+    private fun yjAgentTag(channel: String?, gateway: String?): String {
+        val ch = yjChannelLabel(channel)
+        return if (channel == "coze") "$ch·${yjGatewayLabel(gateway)}" else ch
+    }
+
     private fun yjStatusText(): String {
         val d = detail ?: return ""
         val s = yjStatus
@@ -247,7 +259,7 @@ class FolderActivity : AppCompatActivity() {
         return if (agent.isNullOrBlank()) {
             getString(R.string.yj_status_bound_no_agent, b.yjFolderName)
         } else {
-            getString(R.string.yj_status_bound, b.yjFolderName, agent, yjChannelLabel(b.agentChannel))
+            getString(R.string.yj_status_bound, b.yjFolderName, agent, yjAgentTag(b.agentChannel, b.agentGateway))
         }
     }
 
@@ -341,7 +353,7 @@ class FolderActivity : AppCompatActivity() {
         val agent = if (b.agentName.isNullOrBlank()) {
             getString(R.string.yj_agent_none)
         } else {
-            "${b.agentName}（${yjChannelLabel(b.agentChannel)}）"
+            "${b.agentName}（${yjAgentTag(b.agentChannel, b.agentGateway)}）"
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.yj_bound_title)
@@ -423,6 +435,44 @@ class FolderActivity : AppCompatActivity() {
             }
         }
         refreshPill()
+
+        // ---------- Agent 网关（2026-12-22 双网关）：新建专属 Agent 落在哪个扣子账号 ----------
+        // 仅新建生效；复用既有 Agent 时网关跟人走（绑定后状态里如实显示实际账号）。
+        var selectedGateway = "main"
+        val gwChipMain = TextView(this)
+        val gwChipTeam = TextView(this)
+        fun styleGatewayChip(chip: TextView, selected: Boolean, label: String) {
+            chip.text = label
+            chip.textSize = 13f
+            chip.setPadding(px(14), px(6), px(14), px(6))
+            chip.setTextColor(if (selected) pal.accent else pal.sub)
+            chip.background = rounded(
+                if (selected) pal.accentSoft else pal.card, 999,
+                if (selected) pal.accentStroke else pal.stroke, 1)
+        }
+        fun refreshGatewayChips() {
+            styleGatewayChip(gwChipMain, selectedGateway == "main", getString(R.string.yj_gateway_personal))
+            styleGatewayChip(gwChipTeam, selectedGateway == "team", getString(R.string.yj_gateway_enterprise))
+        }
+        gwChipMain.setOnClickListener { selectedGateway = "main"; refreshGatewayChips() }
+        gwChipTeam.setOnClickListener { selectedGateway = "team"; refreshGatewayChips() }
+        container.addView(TextView(this).apply {
+            text = getString(R.string.yj_gateway_section)
+            textSize = 13f
+            setTextColor(pal.text)
+            setPadding(0, px(14), 0, px(4))
+        })
+        val gwRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        gwRow.addView(gwChipMain)
+        gwRow.addView(gwChipTeam)
+        container.addView(gwRow)
+        container.addView(TextView(this).apply {
+            text = getString(R.string.yj_gateway_note)
+            textSize = 12f
+            setTextColor(pal.sub)
+            setPadding(0, px(4), 0, 0)
+        })
+        refreshGatewayChips()
 
         // ---------- 报告交付约定（可留默认；不勾「上传」时后两项自动失效） ----------
         container.addView(TextView(this).apply {
@@ -567,7 +617,7 @@ class FolderActivity : AppCompatActivity() {
                     req.upload, req.evidenceBacked, req.owners)
                 refreshPill()
                 dialog.dismiss()
-                startYanjiubuBind(d.folderId, composed)
+                startYanjiubuBind(d.folderId, composed, selectedGateway)
             }
         }
         dialog.show()
@@ -865,7 +915,7 @@ class FolderActivity : AppCompatActivity() {
         layoutParams = lp
     }
 
-    private fun startYanjiubuBind(folderId: String, initialMessage: String? = null) {
+    private fun startYanjiubuBind(folderId: String, initialMessage: String? = null, gateway: String = "main") {
         val progress = AlertDialog.Builder(this)
             .setTitle(R.string.yj_confirm_title)
             .setMessage(R.string.yj_binding_step)
@@ -873,7 +923,7 @@ class FolderActivity : AppCompatActivity() {
             .show()
         Thread {
             try {
-                val r = AsrClient.bindFolderYanjiubu(this, folderId, initialMessage)
+                val r = AsrClient.bindFolderYanjiubu(this, folderId, initialMessage, gateway)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     progress.setMessage(getString(R.string.yj_agent_creating))
@@ -888,7 +938,7 @@ class FolderActivity : AppCompatActivity() {
                         .setTitle(R.string.yj_bind_failed_title)
                         .setMessage(getString(R.string.yj_bind_failed, errText(e)))
                         .setPositiveButton(R.string.yj_retry) { _, _ ->
-                            startYanjiubuBind(folderId, initialMessage)
+                            startYanjiubuBind(folderId, initialMessage, gateway)
                         }
                         .setNegativeButton(android.R.string.cancel, null)
                         .show()
