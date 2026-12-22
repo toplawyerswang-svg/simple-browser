@@ -778,3 +778,14 @@
 | 未验证项 | ①「拷贝到」在微信聊天记录/单篇/批量结果页的入口与设置页共用同一 `copyToBatch` 流程，未逐一真机点击；②存量未归档录音未对真实数据触发批量分析（避免未经确认外发），建议质量仅用测试录音抽样；③真实重启后的 BOOT_COMPLETED 恢复仍属 F-57 遗留项 |
 | 发布（v1.28.0/89） | **已发布 soft 条目2**（2026-12-09 常设授权自动发布）：文件 `53c9cc75-852a-4ffa-8430-b50cb8ffd22f.apk`，6441412 字节，sha256 `4331a5628e63…`；公网 latest=**89/1.28.0**，页面 200，口令解锁→令牌下载 200、字节与 sha256 双验一致；回滚 SQL `/root/shareware-rollback-20261209-v1.28.0.sql`（旧包 88/1.27.2 `21e8447e-….apk` 留盘） |
 | 发布（v1.28.1/90） | **已发布 soft 条目2**（用户反馈「拷贝到要支持搜索」当日修正）：文件 `3b28dd83-dcde-4efd-b102-501e78b9314f.apk`，6442192 字节，sha256 `3025672af570…`；公网 latest=**90/1.28.1**，页面 200，解锁→令牌下载 200、字节与 sha256 双验一致；回滚 SQL `/root/shareware-rollback-20261209-v1.28.1.sql`（旧包 89/1.28.0 `53c9cc75-….apk` 留盘）。修复项：拷贝到弹窗加搜索（F-52 动态高度、勾选跨搜索保留）；move 到已在目标夹时仍从其他夹移出 |
+
+### F-59 研究部绑定可选网关：新建专属 Agent 落个人/企业扣子账号（2026-12-22，v1.28.8/97，本批未部署）
+
+| 项目    | 内容 |
+| ----- | --- |
+| 需求    | 2026-12-22 用户提出：通过资料夹「研究部绑定」建 Agent 时应能选网关——现有两个扣子网关（main=个人账号空间 SER8:8210 / team=企业账号空间 SER8:8211）。用户拍板：仅新建 Agent 生效（复用既有 Agent 网关跟人走不迁移）；研究部平台仓库（/d/zcodejob/研究部）本批一起改 |
+| 研究部服务端 | `POST /api/lightboat-bridge/bind` 请求体增可选 `gateway:'main'\|'team'`（缺省/env `LIGHTBOAT_BRIDGE_AGENT_GATEWAY` 覆盖；归一走 `normalizeCozeGatewayVariant` 单一事实源，只有字面 'team' 生效）；`folder-agent-create.ts` CreateCtx 增 `cozeGateway`——createCozeAgent/setCozeAgentModel/失败清理 deleteCozeAgent 走选定网关，`agents.coze_gateway` 落库，audit 记网关；BindAgentView/loadLightboatBindings 增 `coze_gateway` 回显；消息中心通知 team 建档带「已建在扣子企业账号空间」 |
+| asrsvc 服务端 | bind 接收并校验 `gateway`（非 main/team 400，缺省 main）转发平台；`_yj_summary` agent 増 `gateway` 透传（缺省 main 兜底）；bind 日志带 gateway |
+| APP 侧 | 绑定弹窗开场文字下方增「Agent 网关」选择（个人账号/企业账号 chip，默认个人）；AsrClient `YanjiubuBinding.agentGateway`/`YanjiubuBindResult.gateway` 解析；已绑定信息条与详情弹窗 Agent 标签带实际网关（扣子·个人账号/扣子·企业账号，yjAgentTag）；重试保留所选网关；v1.28.8/97 |
+| 验证    | 平台 `lightboat-bridge.test.mts` 增网关口径 10 断言 37/37 全绿；`py_compile` 过；Android `assembleRelease` 待跑（见批次完成标记）；**端到端选企业账号建 Agent 未验**（需平台部署后真机走一遍：未绑定夹 → 弹窗选企业账号 → 绑定 → 研究部/扣子侧核对 Agent 在企业空间、agents.coze_gateway='team'） |
+| 未验证  | 真机 UI（chip 样式/深色模式/轮询重试路径）；平台部署顺序敏感：平台先上=向后兼容（旧 APP 落 main 不变），新 APP+旧平台=gateway 被忽略仍落 main（不报错、选择暂不生效） |

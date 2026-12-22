@@ -3317,6 +3317,9 @@ def _yj_summary(b):
             "name": agent.get("name"),
             "channel": agent.get("channel"),
             "model": agent.get("model"),
+            # 扣子网关归属（2026-12-22 双网关）：main=个人账号 / team=企业账号；
+            # 平台侧已归一，缺省按 main 口径兜底
+            "gateway": str(agent.get("coze_gateway") or "main").strip().lower(),
             "active": agent.get("is_active", True),
         },
         "last_verified_at": b.get("last_verified_at"),
@@ -3762,6 +3765,7 @@ def folder_yanjiubu_bind(fid):
     """一键：研究部建同名文件夹（重名复用）→ 绑定 → 建夹专属 Agent（无则建，有则复用）。
 
     可选 body 字段 initial_message（2026-11-24 用户需求）：用户在绑定弹窗里填的开场文字。
+    可选 body 字段 gateway（2026-12-22 用户需求）：main=个人账号 / team=企业账号，缺省 main；
     研究部侧会在 Agent 建好、默认技能确认装完后自动把这段文字发给它（后台编排，
     不拖慢本接口）；成功/失败都写研究部消息中心 + 发送历史，不会静默丢字。
     """
@@ -3781,7 +3785,13 @@ def folder_yanjiubu_bind(fid):
     if len(initial_message) > YJ_INITIAL_MESSAGE_MAX_CHARS:
         return jsonify(error="开场文字不能超过 %d 字（当前 %d 字）"
                        % (YJ_INITIAL_MESSAGE_MAX_CHARS, len(initial_message))), 400
-    payload_in = {"lightboat_folder_id": str(fid).lower()}
+    # 网关按次选择（2026-12-22 双网关）：main=个人账号 / team=企业账号；缺省 main 与旧行为一致。
+    # 仅对「本次新建 Agent」生效——复用既有 Agent 时网关跟人走，平台响应 agent.gateway 如实回显。
+    raw_gw = j.get("gateway")
+    gateway = "main" if raw_gw in (None, "") else str(raw_gw).strip().lower()
+    if gateway not in ("main", "team"):
+        return jsonify(error="gateway 必须是 main（个人账号）或 team（企业账号）"), 400
+    payload_in = {"lightboat_folder_id": str(fid).lower(), "gateway": gateway}
     if initial_message:
         payload_in["initial_message"] = initial_message
     try:
@@ -3801,7 +3811,7 @@ def folder_yanjiubu_bind(fid):
     with _yj_lock:
         _yj_cache["at"] = 0.0  # 绑定结果已变化，缓存立即失效
     print("yanjiubu bind by", user, ":", fid, "->", data.get("folder"),
-          "| initial_message_chars=", len(initial_message), flush=True)
+          "| gateway=", gateway, "| initial_message_chars=", len(initial_message), flush=True)
     return jsonify(ok=True,
                    already_bound=bool(data.get("already_bound")),
                    folder=data.get("folder"),
