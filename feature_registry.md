@@ -789,3 +789,15 @@
 | APP 侧 | 绑定弹窗开场文字下方增「Agent 网关」选择（个人账号/企业账号 chip，默认个人）；AsrClient `YanjiubuBinding.agentGateway`/`YanjiubuBindResult.gateway` 解析；已绑定信息条与详情弹窗 Agent 标签带实际网关（扣子·个人账号/扣子·企业账号，yjAgentTag）；重试保留所选网关；v1.28.8/97 |
 | 验证    | 平台 `lightboat-bridge.test.mts` 增网关口径 10 断言 37/37 全绿；`py_compile` 过；Android `assembleRelease` 待跑（见批次完成标记）；**端到端选企业账号建 Agent 未验**（需平台部署后真机走一遍：未绑定夹 → 弹窗选企业账号 → 绑定 → 研究部/扣子侧核对 Agent 在企业空间、agents.coze_gateway='team'） |
 | 未验证  | 真机 UI（chip 样式/深色模式/轮询重试路径）；平台部署顺序敏感：平台先上=向后兼容（旧 APP 落 main 不变），新 APP+旧平台=gateway 被忽略仍落 main（不报错、选择暂不生效） |
+
+### F-60 研究部绑定「报告所有人」扩为四位可选共享对象（默认王伟江、梁诗婉）——2026-12-23 已发布（v1.28.9/98）
+
+| 项目    | 内容 |
+| ----- | --- |
+| 需求    | 2026-12-23 用户提出：「研究部绑定」过程中支持这几个共享对象——王伟江、梁诗婉、徐文天、乔真（此前仅支持王伟江、梁诗婉）；发布前用户拍板 **默认是王伟江、梁诗婉**。落地口径 = 绑定弹窗「报告所有人」固定勾选项扩为四位（王伟江、梁诗婉默认勾选；徐文天、乔真为可选固定项、默认不勾；「其他人」补充框不变），结果仍并入开场文字「【报告交付约定】」发给文件夹专属 Agent，研究部平台零改动 |
+| 平台侧事实（只读核实） | 生产库 `user_profiles`：王伟江/梁诗婉/徐文天/乔真各恰 1 个账号（`fd24d786…`/`41f140f2…`/`5bb1b3d2…`/`f8814a17…`，均 member）→ 2026-12-23 用 Agent 身份实弹 `GET /api/agents-api/users?q=姓名`：四位各命中 1 条（total=1，id 与库一致）；`system_settings.mention_candidate_scope` 现为 custom 且已包含四人（另有 shw；2026-12-22 16:24 UTC 更新）→ 平台共享选人名单已支持，无需改平台 |
+| APP 侧 | `core/YjKickoffText`：`OWNER_OPTIONS = listOf("王伟江","梁诗婉","徐文天","乔真")`（固定选项顺序）、`DEFAULT_OWNERS = listOf("王伟江","梁诗婉")`（默认勾选 / 默认报告所有人）；`ReportRequirement.owners` 默认 = `DEFAULT_OWNERS`；`mergeOwners(picked: List<String>, extra)` 保序去重（固定项按勾选在前、补充项在后）；`FolderActivity.confirmBindYanjiubu`：原「标签 + 两复选框一行」改为标签独占一行 + 2×2 等宽网格四个 CheckBox（`isChecked = name in DEFAULT_OWNERS`；窄屏不截断），`requirement()` 取已勾选名字；`syncUploadDependents` 改为逐控件禁用 + 置灰/清零（旧版只给父容器设 alpha 视觉变淡、`isEnabled` 不传子控件，子复选框仍可点）；计数/历史版本存取与选用逻辑不变（历史卡片「所有人」标签随勾选人数变长，窄屏展示未验）；`app/build.gradle.kts` v1.28.9/98 |
+| 单测/构建 | `YjKickoffTextTest` **14 例**（四位固定选项/默认两位断言；默认约定段只列王伟江、梁诗婉且不含徐文天、乔真；四位全勾时按序完整列出；部分勾选+补充去重；最大人数仍 <6000）；JUnitCore 直跑全量 **OK (282 tests)**；`assembleRelease` **v1.28.9/98**（6454716 字节，sha256 `b72176365663…`，aapt badging = 98/1.28.9） |
+| 视觉核对（示意图，非真机） | `.work/mock-owners4.html` 经无头 Chrome 渲染 `.screenshots/f60-owners4-mock.png`：默认只勾王伟江、梁诗婉（徐文天、乔真未勾可选）2×2 不截断；不勾「报告上传到研究部」时四位与形态一起置灰并取消勾选。**示意图不是 Android 真机渲染** |
+| 发布（v1.28.9/98，2026-12-23 08:34–08:38） | **已发布 soft 条目2**（用户指示「部署，打包发布」）：文件 `eb5eac92-95d5-4e93-86e3-03c91ab6f198.apk`（`/home/ecs-user/shareware-data/uploads/files/`），6454716 字节，sha256 `b72176365663d3b9167e5c498eaf6fa99e491ed15793730d46bf6d9ffb68db4b`；公网 `/api/software/2/latest` = **98/1.28.9**、`/software/2` 页面 200、口令 12368 解锁成功、令牌下载 200 且字节与 sha256 双验一致；描述追加 v1.28.9 行；旧包 97/1.28.8 `2378a1d7-….apk` 留盘；回滚 SQL `/root/shareware-rollback-20261223-v1.28.9.sql`；未重启任何进程（仅 DB 单行更新） |
+| 未验证  | ①**真机 UI 未实测**（adb 无设备在线、无模拟器）：2×2 复选框真机排版/深色模式/点按热区、弹窗内容增高后是否需要滚动；②**真绑定实弹未做**（不造测试数据、不触发真实建夹与 Agent）：绑定后约定段含勾选所有人（默认王伟江、梁诗婉）、Agent 按姓名查 id 并填 `report_owner_user_ids` 的端到端链路，待用户下次绑定真实夹时自然验证；③研究部网页端报告「共享」弹窗里四位可选属平台既有设置（已只读核实名单含四人），未在浏览器点开复核；④系统大字体/显示缩放下 2×2 排版与点按热区未验；⑤历史版本抽屉里四位全部勾选时「所有人」标签（单行 meta 内）窄屏是否换行/裁切未真机点；⑥取消「报告上传到研究部」再重新勾选后，四个复选框不会自动恢复默认勾选（旧版两位同样如此，属既有行为、本批未改） |

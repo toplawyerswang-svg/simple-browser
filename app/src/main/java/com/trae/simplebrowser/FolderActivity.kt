@@ -372,7 +372,9 @@ class FolderActivity : AppCompatActivity() {
     }
 
     /**
-     * 绑定确认弹窗：说明 + 开场文字输入框 + 报告交付约定（2026-11-24 增补输入框；2026-11-25 增补三项约定）。
+     * 绑定确认弹窗：说明 + 开场文字输入框 + 报告交付约定（2026-11-24 增补输入框；2026-11-25 增补三项约定；
+     * 2026-12-23 报告所有人固定项由两位扩为四位：王伟江、梁诗婉、徐文天、乔真，即用户口径的共享对象；
+     * 默认只勾王伟江、梁诗婉，徐文天/乔真按需勾选）。
      * 用户在输入框下方勾的选择（是否上传报告 / 是否附信源形态 / 报告所有人）最终并入开场文字，
      * 一起发给文件夹专属 Agent——研究部平台零改动，Agent 用已装的递交技能按这段要求执行。
      */
@@ -493,29 +495,35 @@ class FolderActivity : AppCompatActivity() {
             isChecked = true
             setTextColor(pal.text)
         }
-        val ownersRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-        }
-        ownersRow.addView(TextView(this).apply {
+        // 报告所有人固定勾选（2026-12-23 共享对象共四位：王伟江、梁诗婉、徐文天、乔真）：
+        // 默认只勾王伟江、梁诗婉（用户拍板），徐文天/乔真按需勾选；
+        // 标签独占一行 + 两列网格——一行并排四个 CheckBox 在窄屏必被截断；2×2 每项等宽、点按热区不变
+        val ownerLabel = TextView(this).apply {
             text = getString(R.string.yj_report_owners)
             textSize = 13.5f
             setTextColor(pal.text)
-        })
-        val cbOwnerA = CheckBox(this).apply {
-            text = YjKickoffText.DEFAULT_OWNER_A
-            textSize = 13.5f
-            isChecked = true
-            setTextColor(pal.text)
+            setPadding(0, px(8), 0, 0)
         }
-        val cbOwnerB = CheckBox(this).apply {
-            text = YjKickoffText.DEFAULT_OWNER_B
-            textSize = 13.5f
-            isChecked = true
-            setTextColor(pal.text)
+        val ownerBoxes = YjKickoffText.OWNER_OPTIONS.map { name ->
+            CheckBox(this).apply {
+                text = name
+                textSize = 13.5f
+                isChecked = name in YjKickoffText.DEFAULT_OWNERS
+                setTextColor(pal.text)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
         }
-        ownersRow.addView(cbOwnerA)
-        ownersRow.addView(cbOwnerB)
+        val ownersGrid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        for (row in ownerBoxes.chunked(2)) {
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            for (cb in row) rowView.addView(cb)
+            ownersGrid.addView(rowView)
+        }
         val extraOwner = EditText(this).apply {
             hint = getString(R.string.yj_report_owner_extra_hint)
             textSize = 13.5f
@@ -526,7 +534,8 @@ class FolderActivity : AppCompatActivity() {
         }
         container.addView(cbUpload)
         container.addView(cbEvidence)
-        container.addView(ownersRow)
+        container.addView(ownerLabel)
+        container.addView(ownersGrid)
         container.addView(extraOwner)
 
         val counter = TextView(this).apply {
@@ -539,7 +548,8 @@ class FolderActivity : AppCompatActivity() {
             upload = cbUpload.isChecked,
             evidenceBacked = cbEvidence.isChecked,
             owners = YjKickoffText.mergeOwners(
-                cbOwnerA.isChecked, cbOwnerB.isChecked, extraOwner.text)
+                ownerBoxes.filter { it.isChecked }.map { it.text.toString() },
+                extraOwner.text)
         )
         fun composedText(): String? = YjKickoffText.compose(input.text.toString(), requirement())
         fun renderCounter() {
@@ -573,19 +583,20 @@ class FolderActivity : AppCompatActivity() {
         // 不上传报告时，形态与所有人没有意义：置灰并取消勾选，避免发出自相矛盾的约定
         fun syncUploadDependents() {
             val on = cbUpload.isChecked
-            for (v: View in listOf(cbEvidence, ownersRow, extraOwner)) {
+            // 逐个子控件禁用 + 置灰（旧写法只给父容器设 alpha 视觉变淡；isEnabled 不向子控件传递，子复选框仍可点）
+            val dependents: List<View> = listOf(cbEvidence, ownerLabel, extraOwner) + ownerBoxes
+            for (v in dependents) {
                 v.isEnabled = on
                 v.alpha = if (on) 1f else 0.45f
             }
             if (!on) {
                 cbEvidence.isChecked = false
-                cbOwnerA.isChecked = false
-                cbOwnerB.isChecked = false
+                for (cb in ownerBoxes) cb.isChecked = false
             }
             renderCounter()
         }
         cbUpload.setOnCheckedChangeListener { _, _ -> syncUploadDependents() }
-        for (cb in listOf(cbEvidence, cbOwnerA, cbOwnerB)) {
+        for (cb in listOf(cbEvidence) + ownerBoxes) {
             cb.setOnCheckedChangeListener { _, _ -> renderCounter() }
         }
 
